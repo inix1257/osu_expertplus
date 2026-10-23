@@ -1,9 +1,9 @@
 /**
  * Playback on the shared engine for the preview widget (WS-51): play/pause,
- * seeking and the seek bar, the preview MP3 window, volumes and offset.
+ * seeking and the seek bar, volumes and offset. The engine itself keeps the
+ * preview MP3 to its ~10 s window (`previewClip`, see shared-engine.js).
  */
 
-import { PREVIEW_CLIP_CAP_MS } from "../engine-patches.js";
 import {
   PREVIEW_VOLUME_DEFAULT,
   actualAudioOffsetMsFromDisplay,
@@ -17,85 +17,6 @@ import { sharedEngine } from "../shared-engine.js";
 import { WRAP_CLASS } from "./styles.js";
 
 const TRANSPORT_FLASH_HOLD_MS = 520;
-
-/**
- * @param {any} eng
- * @returns {number}
- */
-export function getPreviewClipDurationMs(eng) {
-  const a = eng?.previewAudio;
-  if (a && Number.isFinite(a.duration) && a.duration > 0 && a.readyState >= 1) {
-    return Math.min(PREVIEW_CLIP_CAP_MS, a.duration * 1000);
-  }
-  return PREVIEW_CLIP_CAP_MS;
-}
-
-/**
- * Whether `beatmapMs` maps into the loaded preview MP3 (osu! ~10s clip at PreviewTime).
- * @param {any} eng
- * @param {number} beatmapMs
- */
-export function beatmapTimeOverlapsPreviewClip(eng, beatmapMs) {
-  if (
-    !eng?.getPreviewAudioTimeMsForBeatmapTime ||
-    !Number.isFinite(beatmapMs)
-  ) {
-    return false;
-  }
-  const shifted = eng.getPreviewAudioTimeMsForBeatmapTime(beatmapMs);
-  if (!Number.isFinite(shifted)) return false;
-  const dur = getPreviewClipDurationMs(eng);
-  return shifted >= 0 && shifted < dur;
-}
-
-/**
- * Play preview MP3 only inside the clip window; pause it elsewhere so transport stays on the
- * perf clock (silent map continuation). See BeatmapEngine.getTransportCurrentTimeMs.
- * @param {any} eng
- */
-export function syncPreviewMusicToWindow(eng) {
-  if (!eng?.previewAudio) return;
-  const vol =
-    Number.isFinite(eng.musicVolume) && eng.musicVolume >= 0
-      ? eng.musicVolume
-      : PREVIEW_VOLUME_DEFAULT;
-  let t;
-  try {
-    t = eng.getCurrentTime?.();
-  } catch (_) {
-    return;
-  }
-  if (!Number.isFinite(t)) return;
-
-  const inside = beatmapTimeOverlapsPreviewClip(eng, t);
-
-  if (!eng.isPlaying) {
-    eng.previewAudio.volume = inside ? vol : 0;
-    return;
-  }
-
-  if (inside) {
-    eng.previewAudio.volume = vol;
-    let shiftedSec;
-    try {
-      shiftedSec =
-        Math.max(0, eng.getPreviewAudioTimeMsForBeatmapTime(t)) / 1000;
-    } catch (_) {
-      return;
-    }
-    const durSec = getPreviewClipDurationMs(eng) / 1000;
-    const target = Math.min(shiftedSec, Math.max(0, durSec - 0.001));
-    if (Math.abs(eng.previewAudio.currentTime - target) > 0.12) {
-      eng.previewAudio.currentTime = target;
-    }
-    if (eng.previewAudio.paused && !eng.previewAudio.ended) {
-      eng.previewAudio.play().catch(() => {});
-    }
-  } else {
-    eng.previewAudio.volume = 0;
-    eng.previewAudio.pause();
-  }
-}
 
 /**
  * @param {number} ms
@@ -186,9 +107,6 @@ export function mountTransport(state, dom) {
       writeStoredOffsetMs(state.offsetInputCommittedMs);
     }
     applyPreviewOffsetToEngine();
-    if (sharedEngine && state.lastLoadedKey) {
-      syncPreviewMusicToWindow(sharedEngine);
-    }
   }
 
   function paintSeekTimeLabels(currentMs, durationMs) {
@@ -230,9 +148,6 @@ export function mountTransport(state, dom) {
       state.seekRafId = 0;
       if (!state.expanded) return;
       syncSeekUiFromEngine();
-      if (sharedEngine && state.lastLoadedKey) {
-        syncPreviewMusicToWindow(sharedEngine);
-      }
       if (sharedEngine?.isPlaying)
         state.seekRafId = requestAnimationFrame(tick);
     };
@@ -245,7 +160,6 @@ export function mountTransport(state, dom) {
     if (!Number.isFinite(ms)) return;
     try {
       sharedEngine.setCurrentTime?.(ms);
-      syncPreviewMusicToWindow(sharedEngine);
     } catch (_) {
       void 0;
     }
@@ -270,7 +184,6 @@ export function mountTransport(state, dom) {
     );
     try {
       sharedEngine.setCurrentTime?.(next);
-      syncPreviewMusicToWindow(sharedEngine);
       syncSeekUiFromEngine();
     } catch (_) {
       void 0;
@@ -281,15 +194,7 @@ export function mountTransport(state, dom) {
   function jumpToBeatmapPreviewTime() {
     if (!sharedEngine || seekRange.disabled) return;
     try {
-      if (typeof sharedEngine.seekToPreview === "function") {
-        sharedEngine.seekToPreview();
-      } else {
-        const ptm = Number(sharedEngine.previewTimeMs);
-        sharedEngine.setCurrentTime?.(
-          Number.isFinite(ptm) ? Math.max(0, ptm) : 0,
-        );
-      }
-      syncPreviewMusicToWindow(sharedEngine);
+      sharedEngine.seekToPreview?.();
       syncSeekUiFromEngine();
     } catch (_) {
       void 0;
@@ -300,12 +205,7 @@ export function mountTransport(state, dom) {
     if (!sharedEngine) return;
     const vol = volumeFromSlider(musicVolumeRange);
     try {
-      if (typeof sharedEngine.setMusicVolume === "function") {
-        sharedEngine.setMusicVolume(vol);
-      } else {
-        sharedEngine.musicVolume = vol;
-      }
-      syncPreviewMusicToWindow(sharedEngine);
+      sharedEngine.setMusicVolume?.(vol);
     } catch (_) {
       void 0;
     }
@@ -315,12 +215,7 @@ export function mountTransport(state, dom) {
     if (!sharedEngine) return;
     const vol = volumeFromSlider(hitsoundVolumeRange);
     try {
-      if (typeof sharedEngine.setHitsoundVolume === "function") {
-        sharedEngine.setHitsoundVolume(vol);
-      } else {
-        sharedEngine.hitsoundVolume = vol;
-        sharedEngine.hitsoundPlayer?.setVolume?.(vol);
-      }
+      sharedEngine.setHitsoundVolume?.(vol);
     } catch (_) {
       void 0;
     }
@@ -402,7 +297,6 @@ export function mountTransport(state, dom) {
           enableAudio: true,
           enableHitsounds: true,
         });
-        syncPreviewMusicToWindow(sharedEngine);
         startSeekAnimationLoop();
       }
       updateCanvasPlayStateAria();
@@ -474,9 +368,6 @@ export function mountTransport(state, dom) {
   });
   offsetInput.addEventListener("input", () => {
     applyPreviewOffsetToEngine();
-    if (sharedEngine && state.lastLoadedKey) {
-      syncPreviewMusicToWindow(sharedEngine);
-    }
   });
   offsetInput.addEventListener("blur", () => {
     commitOffsetFromInput();

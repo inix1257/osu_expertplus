@@ -39,8 +39,6 @@ const { buildPreviewDom } =
   await import("../../src/features/beatmap-preview/widget/dom.js");
 const { mountBeatmapsetInfoPreview } =
   await import("../../src/features/beatmap-preview/widget/index.js");
-const { PREVIEW_CLIP_CAP_MS } =
-  await import("../../src/features/beatmap-preview/engine-patches.js");
 
 const { el, manageStyle } = window.OsuExpertPlus.dom;
 const doc = window.document;
@@ -52,58 +50,6 @@ test("formatPreviewTimeMs: m:ss, h:mm:ss from an hour, 0:00 for junk", () => {
   assert.equal(f(3_725_000), "1:02:05");
   assert.equal(f(-1), "0:00");
   assert.equal(f(NaN), "0:00");
-});
-
-/** An engine whose preview MP3 starts at beatmap time 1000 ms. */
-function fakeEngine({ time, playing, duration = 4 }) {
-  const audio = {
-    duration,
-    readyState: 4,
-    currentTime: 0,
-    volume: 1,
-    paused: true,
-    ended: false,
-    play() {
-      this.paused = false;
-      return Promise.resolve();
-    },
-    pause() {
-      this.paused = true;
-    },
-  };
-  return {
-    previewAudio: audio,
-    musicVolume: 0.5,
-    isPlaying: playing,
-    getCurrentTime: () => time,
-    getPreviewAudioTimeMsForBeatmapTime: (ms) => ms - 1000,
-  };
-}
-
-test("preview MP3 plays only inside its clip window", () => {
-  const { syncPreviewMusicToWindow, getPreviewClipDurationMs } = transportMod;
-  assert.equal(getPreviewClipDurationMs(fakeEngine({ time: 0 })), 4000);
-  assert.equal(
-    getPreviewClipDurationMs(fakeEngine({ time: 0, duration: 60 })),
-    PREVIEW_CLIP_CAP_MS,
-  );
-
-  const inside = fakeEngine({ time: 3000, playing: true });
-  syncPreviewMusicToWindow(inside);
-  assert.equal(inside.previewAudio.paused, false);
-  assert.equal(inside.previewAudio.currentTime, 2);
-  assert.equal(inside.previewAudio.volume, 0.5);
-
-  const after = fakeEngine({ time: 6000, playing: true });
-  after.previewAudio.paused = false;
-  syncPreviewMusicToWindow(after);
-  assert.equal(after.previewAudio.paused, true);
-  assert.equal(after.previewAudio.volume, 0);
-
-  const pausedInside = fakeEngine({ time: 1500, playing: false });
-  syncPreviewMusicToWindow(pausedInside);
-  assert.equal(pausedInside.previewAudio.paused, true, "not started");
-  assert.equal(pausedInside.previewAudio.volume, 0.5);
 });
 
 test("panel keys: arrows seek, Space toggles, sliders and buttons keep theirs", () => {

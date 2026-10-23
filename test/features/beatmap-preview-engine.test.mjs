@@ -15,18 +15,12 @@ for (const key of ["window", "document", "Event"]) {
 
 const engines = [];
 class BeatmapEngine {
-  constructor(root) {
+  constructor(root, options) {
     this.root = root;
+    this.options = options;
     this.log = [];
-    // The pause patch only pauses a playing engine.
     this.isPlaying = true;
-    this.app = {
-      ticker: {
-        started: true,
-        start: () => void (this.app.ticker.started = true),
-        stop: () => void (this.app.ticker.started = false),
-      },
-    };
+    this.rendering = true;
     engines.push(this);
   }
   init() {
@@ -34,17 +28,17 @@ class BeatmapEngine {
     return new Promise((r) => (this.finishInit = r));
   }
   pause() {
-    this.log.push("pause");
+    this.isPlaying = false;
   }
   destroy() {
     this.log.push("destroy");
   }
   resize() {}
-  updateBackgroundFromUrl() {}
-  setCurrentTime() {}
-  play() {}
-  getTransportCurrentTimeMs() {
-    return 0;
+  setRendering(on) {
+    this.rendering = on;
+  }
+  isRendering() {
+    return this.rendering;
   }
 }
 
@@ -53,7 +47,6 @@ const engineMod =
 const { loadBeatmapEngineClass } =
   await import("../../src/features/beatmap-preview/loader.js");
 const loading = loadBeatmapEngineClass();
-window.__oepPixiTextureEmpty = {};
 window.__oepBeatmapEngine = BeatmapEngine;
 window.dispatchEvent(new window.Event("oep-beatmap-renderer-esm-ready"));
 await loading;
@@ -138,12 +131,24 @@ test("B86: after a destroy the next acquire creates a new engine", async () => {
   assert.equal(second.log.includes("destroy"), false);
 });
 
-test("B87: rendering stops and starts the engine's ticker", () => {
+test("the engine gets the site's options", () => {
+  assert.ok(engines.length > 0);
+  for (const eng of engines) {
+    assert.deepEqual(eng.options, {
+      audioCrossOrigin: null,
+      previewClip: { maxDurationMs: 10000 },
+      backgroundFit: "contain",
+      backgroundTint: 0x5a5a5a,
+    });
+  }
+});
+
+test("B87: rendering stops and starts through the engine", () => {
   const eng = engineMod.sharedEngine;
   engineMod.setSharedEngineRendering(false);
-  assert.equal(eng.app.ticker.started, false);
+  assert.equal(eng.isRendering(), false);
   engineMod.setSharedEngineRendering(true);
-  assert.equal(eng.app.ticker.started, true);
+  assert.equal(eng.isRendering(), true);
   engineMod.destroySharedEngineHard();
   engineMod.setSharedEngineRendering(false); // no engine: nothing to do
 });

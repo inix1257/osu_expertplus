@@ -3,7 +3,36 @@
  * acquire, place and destroy (WS-51).
  */
 
+import { pageWindow } from "../../core/page-window.js";
 import { loadBeatmapEngineClass } from "./loader.js";
+
+/** The site's preview MP3 is ~10 s from PreviewTime. */
+const PREVIEW_CLIP_CAP_MS = 10000;
+
+/**
+ * BeatmapEngine options for the site (osu-beatmap-renderer 0.2):
+ * `b.ppy.sh/preview` sends no CORS headers, so the audio is requested without
+ * CORS mode; it is a clip from PreviewTime, so the map plays on silently
+ * outside it; the cover is shown whole and dimmed like in game.
+ */
+const ENGINE_OPTIONS = Object.freeze({
+  audioCrossOrigin: null,
+  previewClip: Object.freeze({ maxDurationMs: PREVIEW_CLIP_CAP_MS }),
+  backgroundFit: "contain",
+  backgroundTint: 0x5a5a5a,
+});
+
+/** `ENGINE_OPTIONS` as an object page code can read (Firefox Xray). */
+function engineOptionsForPage() {
+  const options = {
+    ...ENGINE_OPTIONS,
+    previewClip: { ...ENGINE_OPTIONS.previewClip },
+  };
+  return typeof cloneInto === "function"
+    ? cloneInto(options, pageWindow())
+    : options;
+}
+
 /**
  * At most one BeatmapEngine / Pixi Application at a time. It is created on
  * the first load and destroyed when the preview leaves the page or switches
@@ -38,7 +67,7 @@ export async function acquireSharedEngine(hostEl) {
       root.setAttribute("data-oep-beatmap-engine-root", "");
       root.className = "oep-beatmap-preview-engine-root";
       hostEl.replaceChildren(root);
-      const engine = new BeatmapEngine(root, {});
+      const engine = new BeatmapEngine(root, engineOptionsForPage());
       sharedEngineRoot = root;
       sharedEngine = engine;
       engineInitializing = engine.init();
@@ -81,17 +110,13 @@ export function runEngineLoad(task) {
 }
 
 /**
- * Start or stop drawing frames. The renderer adds its frame update to the
- * Pixi ticker in `init()` and only stops it in `destroy()`, so a collapsed
- * preview would keep drawing every frame (B87). Reads the renderer's `app`.
+ * Start or stop drawing frames, so a collapsed preview does not keep drawing
+ * every frame (B87).
  * @param {boolean} on
  */
 export function setSharedEngineRendering(on) {
-  const ticker = sharedEngine?.app?.ticker;
-  if (!ticker) return;
   try {
-    if (on) ticker.start();
-    else ticker.stop();
+    sharedEngine?.setRendering?.(on);
   } catch (_) {
     void 0;
   }
