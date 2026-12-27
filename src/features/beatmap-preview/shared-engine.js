@@ -10,12 +10,21 @@ import { loadBeatmapEngineClass } from "./loader.js";
 const PREVIEW_CLIP_CAP_MS = 10000;
 
 /**
+ * The renderer's skin and hitsounds, from the CDN that already serves the
+ * renderer and Pixi (its default is raw.githubusercontent.com). The tag must
+ * exist in the osu-beatmap-renderer repository.
+ */
+const ASSET_BASE_URL =
+  "https://cdn.jsdelivr.net/gh/inix1257/osu-beatmap-renderer@v0.2.0/assets";
+
+/**
  * BeatmapEngine options for the site (osu-beatmap-renderer 0.2):
  * `b.ppy.sh/preview` sends no CORS headers, so the audio is requested without
  * CORS mode; it is a clip from PreviewTime, so the map plays on silently
  * outside it; the cover is shown whole and dimmed like in game.
  */
 const ENGINE_OPTIONS = Object.freeze({
+  assetBaseUrl: ASSET_BASE_URL,
   audioCrossOrigin: null,
   previewClip: Object.freeze({ maxDurationMs: PREVIEW_CLIP_CAP_MS }),
   backgroundFit: "contain",
@@ -73,9 +82,14 @@ export async function acquireSharedEngine(hostEl) {
       engineInitializing = engine.init();
       try {
         await engineInitializing;
-      } finally {
+      } catch (err) {
+        // A half-initialised engine (e.g. a skin image failed to download)
+        // must not be reused: drop it, so the next load starts a new one.
         engineInitializing = null;
+        if (sharedEngine === engine) destroySharedEngineHard();
+        throw err;
       }
+      engineInitializing = null;
       // Destroyed while initialising (preview collapsed, other ruleset).
       if (sharedEngine !== engine) throw new Error("Preview closed.");
     } else {
