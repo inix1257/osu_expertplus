@@ -22,7 +22,7 @@ const RENDERER_DEV_URL =
   typeof __OEP_RENDERER_DEV_URL__ === "string" ? __OEP_RENDERER_DEV_URL__ : "";
 const RENDERER_ESM_URL =
   RENDERER_DEV_URL ||
-  "https://cdn.jsdelivr.net/npm/osu-beatmap-renderer@0.2.0/dist/osu-beatmap-renderer.js";
+  "https://cdn.jsdelivr.net/npm/osu-beatmap-renderer@0.2.1/dist/osu-beatmap-renderer.js";
 
 /**
  * D11: SHA-384 of the exact files above, checked by the browser through the
@@ -33,7 +33,7 @@ const RENDERER_ESM_URL =
 const MODULE_INTEGRITY = Object.freeze({
   pixi: "sha384-MryiqCBUxcjngKGCQBH2iYL6sT10lbGoVbtkle1ZUBC6z4PbaCEVaLfSGjyzURwZ",
   renderer:
-    "sha384-4SW6bfcJWqlxE48P0gSGtJ2YLY9jQ2f7eGnrqsx6fG/zBcGDJaihofDMLLxJ8WOP",
+    "sha384-VZ3u2YL/X5QYyivhAWJbr//nmm3JrLmdtKnBFZPoPZNS1l4XuslFmVunCG9cK9NN",
 });
 
 /** A load that has not finished by then is reported as failed (B29). */

@@ -35,7 +35,7 @@ test("B29/D11: a failed load rejects at once, a retry uses fresh URLs", async ()
   const urls0 = Object.keys(map0.integrity);
   assert.equal(urls0.length, 2);
   for (const url of urls0) assert.match(map0.integrity[url], /^sha384-/);
-  assert.match(loaderScript().textContent, /osu-beatmap-renderer@0\.2\.0/);
+  assert.match(loaderScript().textContent, /osu-beatmap-renderer@0\.2\.1/);
 
   loaderScript().dispatchEvent(new window.Event("error"));
   await assert.rejects(first, /Could not load the preview engine/);
