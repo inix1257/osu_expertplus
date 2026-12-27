@@ -9340,175 +9340,17 @@
     }
   }
 
-  // src/features/beatmap-preview/engine-patches.js
-  var BEATMAP_ENGINE_AUDIO_PATCH = "__oepBeatmapEngineNoPreviewAudioCors";
-  var BEATMAP_ENGINE_SEEK_PATCH = "__oepBeatmapEngineSeekBeforePreview";
-  var BEATMAP_ENGINE_PLAY_PATCH = "__oepBeatmapEnginePlayOutsidePreview";
-  var BEATMAP_ENGINE_TRANSPORT_PATCH = "__oepBeatmapEngineTransportPreview";
-  var BEATMAP_ENGINE_PAUSE_PATCH = "__oepBeatmapEnginePauseSnapshot";
-  var BEATMAP_ENGINE_BG_CONTAIN_PATCH = "__oepBeatmapEngineBgContain";
-  var PREVIEW_CLIP_CAP_MS = 1e4;
-  function isBeatmapTimeOutsideSitePreviewClip(engine, beatmapMs) {
-    if (!engine?.previewAudio || typeof engine.getPreviewAudioTimeMsForBeatmapTime !== "function" || !Number.isFinite(beatmapMs)) {
-      return false;
-    }
-    const shifted = engine.getPreviewAudioTimeMsForBeatmapTime(beatmapMs);
-    const dur = engine.previewAudio.duration;
-    const durMs = Number.isFinite(dur) && dur > 0 ? Math.min(PREVIEW_CLIP_CAP_MS, dur * 1e3) : PREVIEW_CLIP_CAP_MS;
-    return !Number.isFinite(shifted) || shifted < 0 || shifted >= durMs;
-  }
-  function patchBeatmapEnginePreviewAudio(BeatmapEngine) {
-    const proto = BeatmapEngine?.prototype;
-    if (!proto) return;
-    if (!proto[BEATMAP_ENGINE_AUDIO_PATCH]) {
-      proto.updateAudioTrackFromUrl = function oepUpdateAudioTrackFromUrl(audioUrl) {
-        if (this.previewAudio) {
-          this.previewAudio.pause();
-          this.previewAudio.src = "";
-        }
-        this.previewAudio = new Audio(audioUrl);
-        this.previewAudio.preload = "auto";
-        this.previewAudio.volume = this.musicVolume;
-      };
-      proto[BEATMAP_ENGINE_AUDIO_PATCH] = true;
-    }
-    patchBeatmapEngineSetCurrentTimeOutsidePreviewClip(BeatmapEngine);
-    patchBeatmapEnginePlayOutsidePreviewClip(BeatmapEngine);
-    patchBeatmapEngineGetTransportOutsidePreviewClip(BeatmapEngine);
-    patchBeatmapEnginePauseCleanSnapshot(BeatmapEngine);
-  }
-  function patchBeatmapEngineSetCurrentTimeOutsidePreviewClip(BeatmapEngine) {
-    const proto = BeatmapEngine?.prototype;
-    if (!proto || proto[BEATMAP_ENGINE_SEEK_PATCH]) return;
-    const orig = proto.setCurrentTime;
-    proto.setCurrentTime = function oepSetCurrentTime(ms) {
-      if (!Number.isFinite(ms)) {
-        return orig.call(this, ms);
-      }
-      const outsideClip = !!this.previewAudio && isBeatmapTimeOutsideSitePreviewClip(this, ms);
-      if (this.isPlaying && outsideClip && this.previewAudio) {
-        try {
-          this.previewAudio.pause();
-        } catch (_) {
-        }
-      }
-      const ret = orig.call(this, ms);
-      if (outsideClip) {
-        this.audioSyncOffsetMs = 0;
-        this.lastAudioSyncSamplePerfMs = 0;
-      }
-      return ret;
-    };
-    proto[BEATMAP_ENGINE_SEEK_PATCH] = true;
-  }
-  function patchBeatmapEnginePlayOutsidePreviewClip(BeatmapEngine) {
-    const proto = BeatmapEngine?.prototype;
-    if (!proto || proto[BEATMAP_ENGINE_PLAY_PATCH]) return;
-    const orig = proto.play;
-    proto.play = function oepPlay(options) {
-      orig.call(this, options);
-      try {
-        if (this.previewAudio && isBeatmapTimeOutsideSitePreviewClip(this, this.currentTime)) {
-          this.previewAudio.pause();
-        }
-      } catch (_) {
-      }
-    };
-    proto[BEATMAP_ENGINE_PLAY_PATCH] = true;
-  }
-  function patchBeatmapEngineGetTransportOutsidePreviewClip(BeatmapEngine) {
-    const proto = BeatmapEngine?.prototype;
-    if (!proto || proto[BEATMAP_ENGINE_TRANSPORT_PATCH]) return;
-    const orig = proto.getTransportCurrentTimeMs;
-    proto.getTransportCurrentTimeMs = function oepGetTransportCurrentTimeMs() {
-      if (!this.isPlaying) {
-        return orig.call(this);
-      }
-      const nowPerfMs = performance.now();
-      const elapsedMs = nowPerfMs - this.transportStartPerfTime;
-      const perfVisualMs = this.transportStartMs + Math.max(0, elapsedMs);
-      const bypassAudioSync = this.previewAudio?.ended || isBeatmapTimeOutsideSitePreviewClip(this, perfVisualMs);
-      if (bypassAudioSync) {
-        const offset = Number(this.audioSyncOffsetMs) || 0;
-        if (offset !== 0) {
-          const currentVisual = perfVisualMs + offset;
-          this.transportStartMs = currentVisual;
-          this.transportStartPerfTime = nowPerfMs;
-          this.audioSyncOffsetMs = 0;
-          this.lastAudioSyncSamplePerfMs = 0;
-          return currentVisual;
-        }
-        return perfVisualMs;
-      }
-      return orig.call(this);
-    };
-    proto[BEATMAP_ENGINE_TRANSPORT_PATCH] = true;
-  }
-  function patchBeatmapEnginePauseCleanSnapshot(BeatmapEngine) {
-    const proto = BeatmapEngine?.prototype;
-    if (!proto || proto[BEATMAP_ENGINE_PAUSE_PATCH]) return;
-    proto.pause = function oepPause() {
-      if (!this.isPlaying) {
-        return;
-      }
-      try {
-        if (this.previewAudio) {
-          this.previewAudio.pause();
-        }
-      } catch (_) {
-      }
-      this.audioSyncOffsetMs = 0;
-      this.lastAudioSyncSamplePerfMs = 0;
-      this.currentTime = this.getTransportCurrentTimeMs();
-      this.isPlaying = false;
-      this.hitsoundPlayer?.stopScheduler();
-      this.hitsoundPlayer?.clearScheduledSources();
-    };
-    proto[BEATMAP_ENGINE_PAUSE_PATCH] = true;
-  }
-  function patchBeatmapEngineBackgroundContain(BeatmapEngine, emptyTexture) {
-    const proto = BeatmapEngine?.prototype;
-    if (!proto || proto[BEATMAP_ENGINE_BG_CONTAIN_PATCH]) return;
-    function reflowBackgroundContain(self) {
-      try {
-        const sp = self.backgroundSprite;
-        const tex = sp?.texture;
-        if (!sp || !tex || tex === emptyTexture || !tex.width || !tex.height) {
-          return;
-        }
-        const { width, height } = self.getDisplayDimensions();
-        const scale = Math.min(width / tex.width, height / tex.height);
-        sp.scale.set(scale);
-        sp.x = (width - tex.width * scale) / 2;
-        sp.y = (height - tex.height * scale) / 2;
-        sp.tint = 5921370;
-      } catch (_e) {
-      }
-    }
-    const origUpdateBg = proto.updateBackgroundFromUrl;
-    proto.updateBackgroundFromUrl = async function oepUpdateBackgroundFromUrl(imageUrl) {
-      await origUpdateBg.call(this, imageUrl);
-      reflowBackgroundContain(this);
-    };
-    const origResize = proto.resize;
-    proto.resize = function oepResize() {
-      origResize.call(this);
-      reflowBackgroundContain(this);
-    };
-    proto[BEATMAP_ENGINE_BG_CONTAIN_PATCH] = true;
-  }
-
   // src/features/beatmap-preview/loader.js
   var READY_EVENT = "oep-beatmap-renderer-esm-ready";
   var GLOBAL_KEY = "__oepBeatmapEngine";
-  var PIXI_EMPTY_TEXTURE_KEY = "__oepPixiTextureEmpty";
   var LOADER_ATTR = "data-oep-beatmap-renderer-loader";
   var IMPORTMAP_ATTR = "data-oep-pixi-importmap";
   var PIXI_ESM_URL = "https://cdn.jsdelivr.net/npm/pixi.js@8.6.6/dist/pixi.min.mjs";
-  var RENDERER_ESM_URL = "https://cdn.jsdelivr.net/npm/osu-beatmap-renderer@0.1.2/dist/osu-beatmap-renderer.js";
+  var RENDERER_DEV_URL = true ? "" : "";
+  var RENDERER_ESM_URL = RENDERER_DEV_URL || "https://cdn.jsdelivr.net/npm/osu-beatmap-renderer@0.2.1/dist/osu-beatmap-renderer.js";
   var MODULE_INTEGRITY = Object.freeze({
     pixi: "sha384-MryiqCBUxcjngKGCQBH2iYL6sT10lbGoVbtkle1ZUBC6z4PbaCEVaLfSGjyzURwZ",
-    renderer: "sha384-64fRocbh7EKo2zRcbgh78V8aYtE1syju4KIvnYlIYWpgHiGf79P8DVw5NImYIbQ1"
+    renderer: "sha384-VZ3u2YL/X5QYyivhAWJbr//nmm3JrLmdtKnBFZPoPZNS1l4XuslFmVunCG9cK9NN"
   });
   var LOAD_TIMEOUT_MS = 2e4;
   var engineClassPromise = null;
@@ -9519,33 +9361,21 @@
   function importMapFor(n) {
     const pixi = attemptUrl(PIXI_ESM_URL, n);
     const renderer = attemptUrl(RENDERER_ESM_URL, n);
-    const integrity = {
-      [pixi]: MODULE_INTEGRITY.pixi,
-      [renderer]: MODULE_INTEGRITY.renderer
-    };
+    const integrity = { [pixi]: MODULE_INTEGRITY.pixi };
+    if (!RENDERER_DEV_URL) integrity[renderer] = MODULE_INTEGRITY.renderer;
     return n === 0 ? { imports: { "pixi.js": pixi }, integrity } : { scopes: { [renderer]: { "pixi.js": pixi } }, integrity };
   }
   function loaderSource(n) {
     return `
 import { BeatmapEngine } from ${JSON.stringify(attemptUrl(RENDERER_ESM_URL, n))};
-import * as PIXI from "pixi.js";
-window[${JSON.stringify(PIXI_EMPTY_TEXTURE_KEY)}] = PIXI.Texture.EMPTY;
 window[${JSON.stringify(GLOBAL_KEY)}] = BeatmapEngine;
 window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
 `;
-  }
-  function patchEngineClass(Cls) {
-    patchBeatmapEnginePreviewAudio(Cls);
-    patchBeatmapEngineBackgroundContain(
-      Cls,
-      pageWindow()[PIXI_EMPTY_TEXTURE_KEY]
-    );
   }
   function loadBeatmapEngineClass() {
     const pw = pageWindow();
     const existing = pw[GLOBAL_KEY];
     if (existing && typeof existing === "function") {
-      patchEngineClass(existing);
       return Promise.resolve(existing);
     }
     if (engineClassPromise) return engineClassPromise;
@@ -9563,7 +9393,6 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
           reject(err || new Error("BeatmapEngine missing"));
           return;
         }
-        patchEngineClass(Cls);
         resolve2(Cls);
       };
       const onReady = () => {
@@ -9602,6 +9431,20 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
   }
 
   // src/features/beatmap-preview/shared-engine.js
+  var PREVIEW_CLIP_CAP_MS = 1e4;
+  var ENGINE_OPTIONS = Object.freeze({
+    audioCrossOrigin: null,
+    previewClip: Object.freeze({ maxDurationMs: PREVIEW_CLIP_CAP_MS }),
+    backgroundFit: "contain",
+    backgroundTint: 5921370
+  });
+  function engineOptionsForPage() {
+    const options = {
+      ...ENGINE_OPTIONS,
+      previewClip: { ...ENGINE_OPTIONS.previewClip }
+    };
+    return typeof cloneInto === "function" ? cloneInto(options, pageWindow()) : options;
+  }
   var sharedEngineRoot = null;
   var sharedEngine = null;
   var acquireMutex = Promise.resolve();
@@ -9618,7 +9461,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
         root.setAttribute("data-oep-beatmap-engine-root", "");
         root.className = "oep-beatmap-preview-engine-root";
         hostEl.replaceChildren(root);
-        const engine = new BeatmapEngine(root, {});
+        const engine = new BeatmapEngine(root, engineOptionsForPage());
         sharedEngineRoot = root;
         sharedEngine = engine;
         engineInitializing = engine.init();
@@ -9649,11 +9492,8 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     return run;
   }
   function setSharedEngineRendering(on) {
-    const ticker = sharedEngine?.app?.ticker;
-    if (!ticker) return;
     try {
-      if (on) ticker.start();
-      else ticker.stop();
+      sharedEngine?.setRendering?.(on);
     } catch (_) {
     }
   }
@@ -10239,59 +10079,6 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
 
   // src/features/beatmap-preview/widget/transport.js
   var TRANSPORT_FLASH_HOLD_MS = 520;
-  function getPreviewClipDurationMs(eng) {
-    const a = eng?.previewAudio;
-    if (a && Number.isFinite(a.duration) && a.duration > 0 && a.readyState >= 1) {
-      return Math.min(PREVIEW_CLIP_CAP_MS, a.duration * 1e3);
-    }
-    return PREVIEW_CLIP_CAP_MS;
-  }
-  function beatmapTimeOverlapsPreviewClip(eng, beatmapMs) {
-    if (!eng?.getPreviewAudioTimeMsForBeatmapTime || !Number.isFinite(beatmapMs)) {
-      return false;
-    }
-    const shifted = eng.getPreviewAudioTimeMsForBeatmapTime(beatmapMs);
-    if (!Number.isFinite(shifted)) return false;
-    const dur = getPreviewClipDurationMs(eng);
-    return shifted >= 0 && shifted < dur;
-  }
-  function syncPreviewMusicToWindow(eng) {
-    if (!eng?.previewAudio) return;
-    const vol = Number.isFinite(eng.musicVolume) && eng.musicVolume >= 0 ? eng.musicVolume : PREVIEW_VOLUME_DEFAULT;
-    let t;
-    try {
-      t = eng.getCurrentTime?.();
-    } catch (_) {
-      return;
-    }
-    if (!Number.isFinite(t)) return;
-    const inside = beatmapTimeOverlapsPreviewClip(eng, t);
-    if (!eng.isPlaying) {
-      eng.previewAudio.volume = inside ? vol : 0;
-      return;
-    }
-    if (inside) {
-      eng.previewAudio.volume = vol;
-      let shiftedSec;
-      try {
-        shiftedSec = Math.max(0, eng.getPreviewAudioTimeMsForBeatmapTime(t)) / 1e3;
-      } catch (_) {
-        return;
-      }
-      const durSec = getPreviewClipDurationMs(eng) / 1e3;
-      const target = Math.min(shiftedSec, Math.max(0, durSec - 1e-3));
-      if (Math.abs(eng.previewAudio.currentTime - target) > 0.12) {
-        eng.previewAudio.currentTime = target;
-      }
-      if (eng.previewAudio.paused && !eng.previewAudio.ended) {
-        eng.previewAudio.play().catch(() => {
-        });
-      }
-    } else {
-      eng.previewAudio.volume = 0;
-      eng.previewAudio.pause();
-    }
-  }
   function formatPreviewTimeMs(ms) {
     if (!Number.isFinite(ms) || ms < 0) return "0:00";
     const totalSec = Math.floor(ms / 1e3);
@@ -10361,9 +10148,6 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
         writeStoredOffsetMs(state2.offsetInputCommittedMs);
       }
       applyPreviewOffsetToEngine();
-      if (sharedEngine && state2.lastLoadedKey) {
-        syncPreviewMusicToWindow(sharedEngine);
-      }
     }
     function paintSeekTimeLabels(currentMs, durationMs) {
       seekTimeDisplay.textContent = `${formatPreviewTimeMs(currentMs)} / ${formatPreviewTimeMs(durationMs)}`;
@@ -10396,9 +10180,6 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
         state2.seekRafId = 0;
         if (!state2.expanded) return;
         syncSeekUiFromEngine();
-        if (sharedEngine && state2.lastLoadedKey) {
-          syncPreviewMusicToWindow(sharedEngine);
-        }
         if (sharedEngine?.isPlaying)
           state2.seekRafId = requestAnimationFrame(tick);
       };
@@ -10410,7 +10191,6 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       if (!Number.isFinite(ms)) return;
       try {
         sharedEngine.setCurrentTime?.(ms);
-        syncPreviewMusicToWindow(sharedEngine);
       } catch (_) {
       }
     }
@@ -10432,7 +10212,6 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       );
       try {
         sharedEngine.setCurrentTime?.(next);
-        syncPreviewMusicToWindow(sharedEngine);
         syncSeekUiFromEngine();
       } catch (_) {
       }
@@ -10440,15 +10219,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     function jumpToBeatmapPreviewTime() {
       if (!sharedEngine || seekRange.disabled) return;
       try {
-        if (typeof sharedEngine.seekToPreview === "function") {
-          sharedEngine.seekToPreview();
-        } else {
-          const ptm = Number(sharedEngine.previewTimeMs);
-          sharedEngine.setCurrentTime?.(
-            Number.isFinite(ptm) ? Math.max(0, ptm) : 0
-          );
-        }
-        syncPreviewMusicToWindow(sharedEngine);
+        sharedEngine.seekToPreview?.();
         syncSeekUiFromEngine();
       } catch (_) {
       }
@@ -10457,12 +10228,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       if (!sharedEngine) return;
       const vol = volumeFromSlider(musicVolumeRange);
       try {
-        if (typeof sharedEngine.setMusicVolume === "function") {
-          sharedEngine.setMusicVolume(vol);
-        } else {
-          sharedEngine.musicVolume = vol;
-        }
-        syncPreviewMusicToWindow(sharedEngine);
+        sharedEngine.setMusicVolume?.(vol);
       } catch (_) {
       }
     }
@@ -10470,12 +10236,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       if (!sharedEngine) return;
       const vol = volumeFromSlider(hitsoundVolumeRange);
       try {
-        if (typeof sharedEngine.setHitsoundVolume === "function") {
-          sharedEngine.setHitsoundVolume(vol);
-        } else {
-          sharedEngine.hitsoundVolume = vol;
-          sharedEngine.hitsoundPlayer?.setVolume?.(vol);
-        }
+        sharedEngine.setHitsoundVolume?.(vol);
       } catch (_) {
       }
     }
@@ -10542,7 +10303,6 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
             enableAudio: true,
             enableHitsounds: true
           });
-          syncPreviewMusicToWindow(sharedEngine);
           startSeekAnimationLoop();
         }
         updateCanvasPlayStateAria();
@@ -10606,9 +10366,6 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     });
     offsetInput.addEventListener("input", () => {
       applyPreviewOffsetToEngine();
-      if (sharedEngine && state2.lastLoadedKey) {
-        syncPreviewMusicToWindow(sharedEngine);
-      }
     });
     offsetInput.addEventListener("blur", () => {
       commitOffsetFromInput();

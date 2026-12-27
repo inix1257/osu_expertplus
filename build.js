@@ -7,6 +7,11 @@
  * Run:  npm run build              release build + dev loader
  *       npm run build:dev          same, with an inline source map (never commit)
  *       npm run check:dist         rebuild in memory, compare with dist on disk
+ *
+ * OEP_RENDERER_URL=http://localhost:5174/osu-beatmap-renderer.js npm run build
+ *   also builds dist/osu-expertplus.dev.bundle.js, which loads the beatmap
+ *   preview renderer from that URL without an integrity check, and points the
+ *   dev loader at it. The release file never gets the URL.
  */
 
 const fs = require("fs");
@@ -16,10 +21,14 @@ const esbuild = require("esbuild");
 const ROOT = __dirname;
 const ENTRY = path.join(ROOT, "src", "main.js");
 const OUT = path.join(ROOT, "dist", "osu-expertplus.user.js");
-// Local dev loader: same metadata, but @require's the built file from disk so
+// Local dev loader: same metadata, but @require's the dev bundle from disk so
 // Tampermonkey picks up every rebuild on page reload. Machine-specific, so it
 // is gitignored. Needs "Allow access to file URLs" for Tampermonkey.
 const DEV_OUT = path.join(ROOT, "dist", "osu-expertplus.dev.user.js");
+// What the dev loader runs: the release build, or with OEP_RENDERER_URL the
+// build that loads a local renderer. Always this one file, so switching does
+// not need the loader reinstalled. Gitignored.
+const DEV_BUNDLE_OUT = path.join(ROOT, "dist", "osu-expertplus.dev.bundle.js");
 
 const { version } = JSON.parse(
   fs.readFileSync(path.join(ROOT, "package.json"), "utf8"),
@@ -59,10 +68,11 @@ const METADATA = `\
 const toLf = (text) => text.replace(/\r\n?/g, "\n");
 
 /**
- * @param {{ sourcemap?: boolean }} [opts]
+ * @param {{ sourcemap?: boolean, rendererUrl?: string }} [opts]
+ *   `rendererUrl`: dev builds only, see src/features/beatmap-preview/loader.js
  * @returns {Promise<string>} the complete userscript text (LF line endings)
  */
-async function bundle({ sourcemap = false } = {}) {
+async function bundle({ sourcemap = false, rendererUrl = "" } = {}) {
   const result = await esbuild.build({
     entryPoints: [ENTRY],
     bundle: true,
@@ -73,6 +83,7 @@ async function bundle({ sourcemap = false } = {}) {
     target: ["chrome120", "firefox120"],
     banner: { js: toLf(METADATA) },
     sourcemap: sourcemap ? "inline" : false,
+    define: { __OEP_RENDERER_DEV_URL__: JSON.stringify(rendererUrl) },
     write: false,
     logLevel: "warning",
   });
@@ -80,7 +91,8 @@ async function bundle({ sourcemap = false } = {}) {
 }
 
 function buildDevLoader() {
-  const fileUrl = "file:///" + OUT.replace(/\\/g, "/").replace(/^\//, "");
+  const fileUrl =
+    "file:///" + DEV_BUNDLE_OUT.replace(/\\/g, "/").replace(/^\//, "");
   const header = toLf(METADATA)
     .replace(/\n'use strict';\n$/, "\n")
     .replace(/^\/\/ @name .*$/m, (line) => `${line} (dev)`)
@@ -98,6 +110,20 @@ async function build({ sourcemap }) {
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   fs.writeFileSync(OUT, text, "utf8");
   console.log(`Built → ${OUT}`);
+
+  const rendererUrl = process.env.OEP_RENDERER_URL || "";
+  if (rendererUrl && text.includes(rendererUrl)) {
+    throw new Error(`OEP_RENDERER_URL leaked into ${OUT}`);
+  }
+  fs.writeFileSync(
+    DEV_BUNDLE_OUT,
+    rendererUrl ? await bundle({ sourcemap, rendererUrl }) : text,
+    "utf8",
+  );
+  console.log(
+    `Built → ${DEV_BUNDLE_OUT}` +
+      (rendererUrl ? ` (renderer: ${rendererUrl})` : ""),
+  );
   buildDevLoader();
 }
 

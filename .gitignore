@@ -21,5 +21,6 @@ Thumbs.db
 .cursor/*
 
 CLAUDE.md
-# Local dev loader (absolute file:// path)
+# Local dev loader (absolute file:// path) and its local-renderer bundle
 dist/osu-expertplus.dev.user.js
+dist/osu-expertplus.dev.bundle.js

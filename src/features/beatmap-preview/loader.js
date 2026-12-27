@@ -3,33 +3,37 @@
  * modules and hands the BeatmapEngine class to the userscript (WS-51).
  */
 
+/* global __OEP_RENDERER_DEV_URL__ */
 import { pageWindow } from "../../core/page-window.js";
-import {
-  patchBeatmapEngineBackgroundContain,
-  patchBeatmapEnginePreviewAudio,
-} from "./engine-patches.js";
 
 const READY_EVENT = "oep-beatmap-renderer-esm-ready";
 const GLOBAL_KEY = "__oepBeatmapEngine";
-/** `PIXI.Texture.EMPTY`, for the background patch (the userscript has no Pixi). */
-const PIXI_EMPTY_TEXTURE_KEY = "__oepPixiTextureEmpty";
 const LOADER_ATTR = "data-oep-beatmap-renderer-loader";
 const IMPORTMAP_ATTR = "data-oep-pixi-importmap";
 
 const PIXI_ESM_URL =
   "https://cdn.jsdelivr.net/npm/pixi.js@8.6.6/dist/pixi.min.mjs";
+/**
+ * A local renderer build for development, set by build.js from
+ * OEP_RENDERER_URL in the dev bundle only; "" in the release build (and
+ * undefined when the sources run unbundled, in tests).
+ */
+const RENDERER_DEV_URL =
+  typeof __OEP_RENDERER_DEV_URL__ === "string" ? __OEP_RENDERER_DEV_URL__ : "";
 const RENDERER_ESM_URL =
-  "https://cdn.jsdelivr.net/npm/osu-beatmap-renderer@0.1.2/dist/osu-beatmap-renderer.js";
+  RENDERER_DEV_URL ||
+  "https://cdn.jsdelivr.net/npm/osu-beatmap-renderer@0.2.1/dist/osu-beatmap-renderer.js";
 
 /**
  * D11: SHA-384 of the exact files above, checked by the browser through the
  * import map (Chrome 127+, Firefox 138+; older browsers ignore it). A changed
- * file makes the load fail with an error instead of running.
+ * file makes the load fail with an error instead of running. A local dev
+ * renderer is rebuilt all the time, so it is loaded without one.
  */
 const MODULE_INTEGRITY = Object.freeze({
   pixi: "sha384-MryiqCBUxcjngKGCQBH2iYL6sT10lbGoVbtkle1ZUBC6z4PbaCEVaLfSGjyzURwZ",
   renderer:
-    "sha384-64fRocbh7EKo2zRcbgh78V8aYtE1syju4KIvnYlIYWpgHiGf79P8DVw5NImYIbQ1",
+    "sha384-VZ3u2YL/X5QYyivhAWJbr//nmm3JrLmdtKnBFZPoPZNS1l4XuslFmVunCG9cK9NN",
 });
 
 /** A load that has not finished by then is reported as failed (B29). */
@@ -60,10 +64,8 @@ function attemptUrl(url, n) {
 function importMapFor(n) {
   const pixi = attemptUrl(PIXI_ESM_URL, n);
   const renderer = attemptUrl(RENDERER_ESM_URL, n);
-  const integrity = {
-    [pixi]: MODULE_INTEGRITY.pixi,
-    [renderer]: MODULE_INTEGRITY.renderer,
-  };
+  const integrity = { [pixi]: MODULE_INTEGRITY.pixi };
+  if (!RENDERER_DEV_URL) integrity[renderer] = MODULE_INTEGRITY.renderer;
   return n === 0
     ? { imports: { "pixi.js": pixi }, integrity }
     : { scopes: { [renderer]: { "pixi.js": pixi } }, integrity };
@@ -76,20 +78,9 @@ function importMapFor(n) {
 function loaderSource(n) {
   return `
 import { BeatmapEngine } from ${JSON.stringify(attemptUrl(RENDERER_ESM_URL, n))};
-import * as PIXI from "pixi.js";
-window[${JSON.stringify(PIXI_EMPTY_TEXTURE_KEY)}] = PIXI.Texture.EMPTY;
 window[${JSON.stringify(GLOBAL_KEY)}] = BeatmapEngine;
 window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
 `;
-}
-
-/** @param {any} Cls  the page's BeatmapEngine class */
-function patchEngineClass(Cls) {
-  patchBeatmapEnginePreviewAudio(Cls);
-  patchBeatmapEngineBackgroundContain(
-    Cls,
-    pageWindow()[PIXI_EMPTY_TEXTURE_KEY],
-  );
 }
 
 /**
@@ -102,7 +93,6 @@ export function loadBeatmapEngineClass() {
   const pw = pageWindow();
   const existing = pw[GLOBAL_KEY];
   if (existing && typeof existing === "function") {
-    patchEngineClass(existing);
     return Promise.resolve(existing);
   }
   if (engineClassPromise) return engineClassPromise;
@@ -122,7 +112,6 @@ export function loadBeatmapEngineClass() {
         reject(err || new Error("BeatmapEngine missing"));
         return;
       }
-      patchEngineClass(Cls);
       resolve(Cls);
     };
 

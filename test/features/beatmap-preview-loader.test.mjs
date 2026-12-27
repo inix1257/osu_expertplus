@@ -35,7 +35,7 @@ test("B29/D11: a failed load rejects at once, a retry uses fresh URLs", async ()
   const urls0 = Object.keys(map0.integrity);
   assert.equal(urls0.length, 2);
   for (const url of urls0) assert.match(map0.integrity[url], /^sha384-/);
-  assert.match(loaderScript().textContent, /osu-beatmap-renderer@0\.1\.2/);
+  assert.match(loaderScript().textContent, /osu-beatmap-renderer@0\.2\.1/);
 
   loaderScript().dispatchEvent(new window.Event("error"));
   await assert.rejects(first, /Could not load the preview engine/);
@@ -54,21 +54,13 @@ test("B29/D11: a failed load rejects at once, a retry uses fresh URLs", async ()
   assert.match(retry.scopes[scope]["pixi.js"], /\?oep-retry=1$/);
   assert.ok(loaderScript().textContent.includes(scope));
 
-  // The page module ran: it exposes the class and Pixi's empty texture.
-  class BeatmapEngine {
-    resize() {}
-    updateBackgroundFromUrl() {}
-    setCurrentTime() {}
-    play() {}
-    pause() {}
-    getTransportCurrentTimeMs() {
-      return 0;
-    }
-  }
-  window.__oepPixiTextureEmpty = {};
+  // The page module ran: it exposes the class, which is used as is.
+  class BeatmapEngine {}
   window.__oepBeatmapEngine = BeatmapEngine;
   window.dispatchEvent(new window.Event("oep-beatmap-renderer-esm-ready"));
   assert.equal(await second, BeatmapEngine);
-  assert.equal(BeatmapEngine.prototype.__oepBeatmapEngineBgContain, true);
+  assert.deepEqual(Object.getOwnPropertyNames(BeatmapEngine.prototype), [
+    "constructor",
+  ]);
   assert.equal(await loadBeatmapEngineClass(), BeatmapEngine, "loaded once");
 });
