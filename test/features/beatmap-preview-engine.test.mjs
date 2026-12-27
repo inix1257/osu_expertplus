@@ -25,7 +25,10 @@ class BeatmapEngine {
   }
   init() {
     this.log.push("init");
-    return new Promise((r) => (this.finishInit = r));
+    return new Promise((resolve, reject) => {
+      this.finishInit = resolve;
+      this.failInit = reject;
+    });
   }
   pause() {
     this.isPlaying = false;
@@ -131,10 +134,33 @@ test("B86: after a destroy the next acquire creates a new engine", async () => {
   assert.equal(second.log.includes("destroy"), false);
 });
 
+test("a failed init drops the engine, so opening again starts a new one", async () => {
+  engineMod.destroySharedEngineHard();
+  const slot = host();
+  const acquiring = engineMod.acquireSharedEngine(slot);
+  await tick();
+  const failed = engines.at(-1);
+  failed.failInit(new Error("Failed to fetch approachcircle.png: 503"));
+  await assert.rejects(acquiring, /503/);
+  assert.equal(engineMod.sharedEngine, null);
+  assert.equal(slot.childElementCount, 0, "its root leaves");
+  await tick();
+  assert.equal(failed.log.at(-1), "destroy");
+
+  const again = engineMod.acquireSharedEngine(slot);
+  await tick();
+  const fresh = engines.at(-1);
+  assert.notEqual(fresh, failed);
+  fresh.finishInit();
+  assert.equal(await again, fresh);
+});
+
 test("the engine gets the site's options", () => {
   assert.ok(engines.length > 0);
   for (const eng of engines) {
     assert.deepEqual(eng.options, {
+      assetBaseUrl:
+        "https://cdn.jsdelivr.net/gh/inix1257/osu-beatmap-renderer@v0.2.0/assets",
       audioCrossOrigin: null,
       previewClip: { maxDurationMs: 10000 },
       backgroundFit: "contain",

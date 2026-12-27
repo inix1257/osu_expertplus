@@ -9432,7 +9432,9 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
 
   // src/features/beatmap-preview/shared-engine.js
   var PREVIEW_CLIP_CAP_MS = 1e4;
+  var ASSET_BASE_URL = "https://cdn.jsdelivr.net/gh/inix1257/osu-beatmap-renderer@v0.2.0/assets";
   var ENGINE_OPTIONS = Object.freeze({
+    assetBaseUrl: ASSET_BASE_URL,
     audioCrossOrigin: null,
     previewClip: Object.freeze({ maxDurationMs: PREVIEW_CLIP_CAP_MS }),
     backgroundFit: "contain",
@@ -9467,9 +9469,12 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
         engineInitializing = engine.init();
         try {
           await engineInitializing;
-        } finally {
+        } catch (err) {
           engineInitializing = null;
+          if (sharedEngine === engine) destroySharedEngineHard();
+          throw err;
         }
+        engineInitializing = null;
         if (sharedEngine !== engine) throw new Error("Preview closed.");
       } else {
         placeSharedEngineRoot(hostEl);
