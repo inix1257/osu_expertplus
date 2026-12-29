@@ -80,6 +80,18 @@ test("site route helpers build the same URLs the pages used", async () => {
   assert.equal(calls[0].init.headers.Accept, "application/json");
 });
 
+test("fetchUserScoresPage forwards AbortSignal to fetch", async () => {
+  const { api, calls } = loadApi();
+  const ac = new AbortController();
+  await api.fetchUserScoresPage(
+    2,
+    "best",
+    { mode: "osu", limit: 100, offset: 0 },
+    { priority: "low", signal: ac.signal },
+  );
+  assert.equal(calls[0].init.signal, ac.signal);
+});
+
 test("siteWrite sends CSRF and form body, and throws with the status", async () => {
   const { window, api, calls } = loadApi({
     respond: (url) =>

@@ -21,6 +21,7 @@ export const SCOREBOARD_BEST_POSITION_BADGE_CLASS =
 const SCOREBOARD_BEST_POSITION_LIMIT = 100;
 const SCOREBOARD_BEST_POSITION_CACHE_TTL_MS = 10 * 60 * 1000;
 const SCOREBOARD_BEST_POSITION_ERROR_BACKOFF_MS = 60 * 1000;
+const SCOREBOARD_BEST_POSITION_MAX_COOLDOWN_MS = 5 * 60 * 1000;
 const BADGE_SCORE_ATTR = "data-oep-bp-score";
 const SCORE_LINK_SEL = "a.beatmap-scoreboard-table__cell-content--score[href]";
 
@@ -34,8 +35,11 @@ const _bestPositionCache = new Map();
 /** @type {Map<string, BestPositionWaiter[]>} */
 const _bestPositionWaiters = new Map();
 
-/** @type {Set<string>} */
-const _bestPositionInFlight = new Set();
+/** @type {Map<string, object>}  key -> token for the active request */
+const _bestPositionInFlight = new Map();
+
+/** Module-level cooldown after a 429 so queued rows don't keep hitting it. */
+let _bestPositionCooldownUntil = 0;
 
 /** @type {IntersectionObserver|null} */
 let _bestPositionIo = null;
@@ -125,6 +129,37 @@ function currentAbortSignal() {
   return _bestPositionAbort.signal;
 }
 
+/**
+ * @param {BestPositionWaiter[]|undefined} waiters
+ * @param {HTMLElement} row
+ * @param {number} userId
+ * @param {string} scoreId
+ * @param {string} mode
+ */
+function hasWaiter(waiters, row, userId, scoreId, mode) {
+  return Boolean(
+    waiters?.some(
+      (w) =>
+        w.row === row &&
+        w.userId === userId &&
+        w.scoreId === scoreId &&
+        w.mode === mode,
+    ),
+  );
+}
+
+/** @param {Response} resp */
+function cooldownMsFromResponse(resp) {
+  const retryAfter = Number(resp.headers?.get?.("Retry-After"));
+  if (Number.isFinite(retryAfter) && retryAfter > 0) {
+    return Math.min(
+      retryAfter * 1000,
+      SCOREBOARD_BEST_POSITION_MAX_COOLDOWN_MS,
+    );
+  }
+  return SCOREBOARD_BEST_POSITION_ERROR_BACKOFF_MS;
+}
+
 /** @param {string} key */
 function notifyWaiters(key, positions) {
   const waiters = _bestPositionWaiters.get(key) || [];
@@ -135,8 +170,10 @@ function notifyWaiters(key, positions) {
   ) {
     return;
   }
-  for (const { row, userLink, userId, scoreId } of waiters) {
+  const currentMode = getBeatmapPageRuleset() || "osu";
+  for (const { row, userLink, userId, scoreId, mode } of waiters) {
     if (
+      mode !== currentMode ||
       !row.isConnected ||
       !userLink.isConnected ||
       scoreboardRowUserId(row) !== userId ||
@@ -156,6 +193,7 @@ function notifyWaiters(key, positions) {
 function requestBestPosition(row) {
   if (!settings().isEnabled(settingIds().SCOREBOARD_BEST_POSITION)) return;
   if (isScoreboardRowHidden(row)) return;
+  if (Date.now() < _bestPositionCooldownUntil) return;
   const userLink = row.querySelector("a.js-usercard");
   if (!(userLink instanceof HTMLElement)) return;
   const userId = scoreboardRowUserId(row);
@@ -182,9 +220,12 @@ function requestBestPosition(row) {
     waiters = [];
     _bestPositionWaiters.set(key, waiters);
   }
-  waiters.push({ row, userLink, userId, scoreId, mode });
+  if (!hasWaiter(waiters, row, userId, scoreId, mode)) {
+    waiters.push({ row, userLink, userId, scoreId, mode });
+  }
   if (_bestPositionInFlight.has(key)) return;
-  _bestPositionInFlight.add(key);
+  const token = {};
+  _bestPositionInFlight.set(key, token);
 
   const signal = currentAbortSignal();
   Promise.resolve()
@@ -195,8 +236,14 @@ function requestBestPosition(row) {
         { mode, limit: SCOREBOARD_BEST_POSITION_LIMIT, offset: 0 },
         { priority: "low", signal },
       );
+      if (_bestPositionInFlight.get(key) !== token || signal?.aborted) return;
+      if (resp.status === 429) {
+        _bestPositionCooldownUntil = Date.now() + cooldownMsFromResponse(resp);
+        throw new Error("best scores 429");
+      }
       if (!resp.ok) throw new Error(`best scores ${resp.status}`);
       const body = await resp.json();
+      if (_bestPositionInFlight.get(key) !== token || signal?.aborted) return;
       const items = Array.isArray(body)
         ? body
         : Array.isArray(body?.items)
@@ -211,6 +258,7 @@ function requestBestPosition(row) {
       notifyWaiters(key, positions);
     })
     .catch((err) => {
+      if (_bestPositionInFlight.get(key) !== token) return;
       if (err?.name !== "AbortError" && !signal?.aborted) {
         _bestPositionCache.set(key, {
           positions: null,
@@ -221,7 +269,9 @@ function requestBestPosition(row) {
       _bestPositionWaiters.delete(key);
     })
     .finally(() => {
-      _bestPositionInFlight.delete(key);
+      if (_bestPositionInFlight.get(key) === token) {
+        _bestPositionInFlight.delete(key);
+      }
     });
 }
 
@@ -299,6 +349,18 @@ export function syncBeatmapScoreboardBestPositions(scoreboardRoot) {
           cached.positions.get(scoreId) ?? null,
         );
       }
+      continue;
+    }
+    if (
+      Date.now() < _bestPositionCooldownUntil ||
+      hasWaiter(
+        _bestPositionWaiters.get(bestPositionCacheKey(mode, userId)),
+        row,
+        userId,
+        scoreId,
+        mode,
+      )
+    ) {
       continue;
     }
     if (!_bestPositionObserved.has(row)) {

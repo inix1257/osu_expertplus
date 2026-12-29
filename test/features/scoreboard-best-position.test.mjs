@@ -197,7 +197,7 @@ test("failed request enters backoff instead of retrying immediately on refresh",
   let count = 0;
   const { root } = setup(makeRow(501, 9001), async () => {
     count += 1;
-    return { ok: false, status: 429, json: async () => ({}) };
+    return { ok: false, status: 500, json: async () => ({}) };
   });
 
   syncBeatmapScoreboardBestPositions(root);
@@ -209,5 +209,117 @@ test("failed request enters backoff instead of retrying immediately on refresh",
   FakeIO.all.at(-1)?.showAll();
   await flush();
   assert.equal(count, 1, "error backoff prevents immediate retry");
+  disposeScoreboardBestPositions();
+});
+
+test("stale aborted request settling after a newer request starts does not clear the newer lock or waiters", async () => {
+  const pending = [];
+  const { root } = setup(makeRow(601, 10001), (_u, _t, _q, options) => {
+    return new Promise((resolve, reject) => {
+      pending.push({ resolve, reject, signal: options.signal });
+    });
+  });
+
+  // Request #1 starts, then dispose aborts it before it settles.
+  syncBeatmapScoreboardBestPositions(root);
+  FakeIO.all.at(-1).showAll();
+  await flush();
+  assert.equal(pending.length, 1);
+  disposeScoreboardBestPositions();
+  assert.equal(pending[0].signal.aborted, true);
+
+  // Request #2 starts for the same user/mode while Request #1 is still settling.
+  syncBeatmapScoreboardBestPositions(root);
+  FakeIO.all.at(-1).showAll();
+  await flush();
+  assert.equal(pending.length, 2);
+
+  // Now Request #1 rejects with AbortError.
+  pending[0].reject(
+    Object.assign(new Error("aborted"), { name: "AbortError" }),
+  );
+  await flush();
+
+  // Request #2's waiters must still be painted when Request #2 resolves.
+  pending[1].resolve({ ok: true, json: async () => [{ id: 10001 }] });
+  await flush();
+  assert.equal(
+    root.querySelector(".oep-scoreboard-best-position")?.textContent,
+    "BP #1",
+  );
+  disposeScoreboardBestPositions();
+});
+
+test("repeated refreshes while in flight do not re-observe or trigger duplicate fetches", async () => {
+  let resolveFetch;
+  let count = 0;
+  const { root } = setup(makeRow(701, 11001), () => {
+    count += 1;
+    return new Promise((resolve) => {
+      resolveFetch = resolve;
+    });
+  });
+
+  syncBeatmapScoreboardBestPositions(root);
+  const io = FakeIO.all.at(-1);
+  io.showAll();
+  await flush();
+  assert.equal(count, 1);
+  assert.equal(io.targets.size, 0);
+
+  // Repeated sync while the request is still in flight must not re-observe the row.
+  syncBeatmapScoreboardBestPositions(root);
+  assert.equal(io.targets.size, 0);
+
+  resolveFetch({ ok: true, json: async () => [{ id: 11001 }] });
+  await flush();
+  assert.equal(
+    root.querySelectorAll(".oep-scoreboard-best-position").length,
+    1,
+  );
+  disposeScoreboardBestPositions();
+});
+
+test("ruleset change while a request is in flight skips painting the stale badge", async () => {
+  let resolveFetch;
+  const { window, root } = setup(makeRow(801, 12001), () => {
+    return new Promise((resolve) => {
+      resolveFetch = resolve;
+    });
+  });
+
+  syncBeatmapScoreboardBestPositions(root);
+  FakeIO.all.at(-1).showAll();
+  await flush();
+
+  // Navigate to a different ruleset while the osu lookup is in flight.
+  window.location.hash = "#taiko/2";
+  resolveFetch({ ok: true, json: async () => [{ id: 12001 }] });
+  await flush();
+  assert.equal(root.querySelector(".oep-scoreboard-best-position"), null);
+  disposeScoreboardBestPositions();
+});
+
+test("HTTP 429 triggers a shared cooldown so queued users do not fire immediately", async () => {
+  let count = 0;
+  const { root } = setup(
+    makeRow(901, 13001) + makeRow(902, 13002),
+    async () => {
+      count += 1;
+      return { ok: false, status: 429, json: async () => ({}) };
+    },
+  );
+
+  syncBeatmapScoreboardBestPositions(root);
+  FakeIO.all.at(-1).showAll();
+  await flush();
+  // Waiter 901 hits 429 synchronously inside the microtask; check subsequent refreshes stay quiet.
+  const firstCount = count;
+  assert.ok(firstCount >= 1);
+
+  syncBeatmapScoreboardBestPositions(root);
+  FakeIO.all.at(-1)?.showAll();
+  await flush();
+  assert.equal(count, firstCount, "429 cooldown blocks follow-up fetches");
   disposeScoreboardBestPositions();
 });
