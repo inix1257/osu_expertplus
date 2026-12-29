@@ -96,7 +96,7 @@ const BADGE_STATE_META = Object.freeze({
   },
   miss: {
     className: `${SCOREBOARD_BEST_POSITION_BADGE_CLASS} ${SCOREBOARD_BEST_POSITION_BADGE_CLASS}--miss`,
-    text: "BP >100",
+    text: "BP ✕",
     title: "Not in top 100 best performance",
   },
   pending: {

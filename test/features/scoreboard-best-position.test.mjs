@@ -150,7 +150,7 @@ test("fetches with low priority and AbortSignal, deduplicates per user, and pain
   assert.equal(rows[0].getAttribute("data-oep-bp-status"), "loaded");
   assert.equal(rows[1].getAttribute("data-oep-bp-status"), "miss");
   const missBadge = rows[1].querySelector(".oep-scoreboard-best-position");
-  assert.equal(missBadge?.textContent, "BP >100");
+  assert.equal(missBadge?.textContent, "BP ✕");
   assert.equal(
     missBadge?.classList.contains("oep-scoreboard-best-position--miss"),
     true,
@@ -216,7 +216,7 @@ test("refilled row ignores stale response and drops old badge", async () => {
   syncBeatmapScoreboardBestPositions(root);
   const badge = root.querySelector(".oep-scoreboard-best-position");
   assert.equal(badge?.getAttribute("data-oep-bp-score"), "8002");
-  assert.equal(badge?.textContent, "BP >100");
+  assert.equal(badge?.textContent, "BP ✕");
   disposeScoreboardBestPositions();
 });
 
