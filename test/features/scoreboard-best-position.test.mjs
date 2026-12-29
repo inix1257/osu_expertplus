@@ -1,0 +1,213 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadScripts } from "../helpers/load-script.mjs";
+
+class FakeIO {
+  static all = [];
+  constructor(cb) {
+    this.cb = cb;
+    this.targets = new Set();
+    this.disconnected = false;
+    FakeIO.all.push(this);
+  }
+  observe(t) {
+    this.targets.add(t);
+  }
+  unobserve(t) {
+    this.targets.delete(t);
+  }
+  disconnect() {
+    this.disconnected = true;
+    this.targets.clear();
+  }
+  showAll() {
+    this.cb(
+      [...this.targets].map((target) => ({ target, isIntersecting: true })),
+    );
+  }
+}
+
+const makeRow = (userId, scoreId, rankBadge = false) => `
+  <tr class="beatmap-scoreboard-table__body-row">
+    <td>
+      <a class="js-usercard" data-user-id="${userId}" href="/users/${userId}">u${userId}</a>${
+        rankBadge
+          ? `<span class="oep-scoreboard-rank-badge" data-oep-rank-user="${userId}">#5</span>`
+          : ""
+      }
+    </td>
+    <td>
+      <a class="beatmap-scoreboard-table__cell-content beatmap-scoreboard-table__cell-content--score" href="https://osu.ppy.sh/scores/osu/${scoreId}">999,000</a>
+    </td>
+  </tr>`;
+
+function setup(rowsHtml, fetchUserScoresPage, { enabled = true } = {}) {
+  const { window } = loadScripts(["src/utils/dom.js"], {
+    url: "https://osu.ppy.sh/beatmapsets/1#osu/2",
+  });
+  let isOn = enabled;
+  window.OsuExpertPlus.api = { fetchUserScoresPage };
+  window.OsuExpertPlus.settings = {
+    IDS: {
+      SCOREBOARD_GLOBAL_RANK: "rank",
+      SCOREBOARD_BEST_POSITION: "bestPos",
+    },
+    isEnabled: (id) => (id === "bestPos" ? isOn : false),
+  };
+  FakeIO.all = [];
+  for (const key of [
+    "window",
+    "document",
+    "location",
+    "HTMLElement",
+    "HTMLAnchorElement",
+    "OsuExpertPlus",
+  ]) {
+    Object.defineProperty(globalThis, key, {
+      value: key === "window" ? window : window[key],
+      configurable: true,
+      writable: true,
+    });
+  }
+  globalThis.IntersectionObserver = FakeIO;
+  window.document.body.innerHTML = `<div id="root"><table><tbody>${rowsHtml}</tbody></table></div>`;
+  return {
+    window,
+    root: window.document.getElementById("root"),
+    setEnabled(next) {
+      isOn = next;
+    },
+  };
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+const { syncBeatmapScoreboardBestPositions, disposeScoreboardBestPositions } =
+  await import("../../src/features/scoreboard/best-position.js");
+
+test("disabled setting removes badges and makes no requests", async () => {
+  const calls = [];
+  const { root } = setup(
+    makeRow(101, 5001),
+    async (...args) => {
+      calls.push(args);
+      return { ok: true, json: async () => [] };
+    },
+    { enabled: false },
+  );
+  root
+    .querySelector(".js-usercard")
+    .insertAdjacentHTML(
+      "afterend",
+      '<span class="oep-scoreboard-best-position">BP #1</span>',
+    );
+
+  syncBeatmapScoreboardBestPositions(root);
+  await flush();
+  assert.equal(calls.length, 0);
+  assert.equal(root.querySelector(".oep-scoreboard-best-position"), null);
+  assert.equal(FakeIO.all.length, 0);
+});
+
+test("fetches with low priority and AbortSignal, deduplicates per user, and paints after rank badge", async () => {
+  const calls = [];
+  const { root } = setup(
+    makeRow(201, 6001, true) + makeRow(201, 6002, false),
+    async (userId, type, query, options) => {
+      calls.push({ userId, type, query, options });
+      return {
+        ok: true,
+        json: async () => ({
+          items: [{ id: 9999 }, { id: 6001 }, { id: 8888 }],
+        }),
+      };
+    },
+  );
+
+  syncBeatmapScoreboardBestPositions(root);
+  FakeIO.all.at(-1).showAll();
+  await flush();
+
+  assert.equal(calls.length, 1, "same user/mode fetched only once");
+  assert.equal(calls[0].userId, 201);
+  assert.equal(calls[0].type, "best");
+  assert.deepEqual(calls[0].query, { mode: "osu", limit: 100, offset: 0 });
+  assert.equal(calls[0].options.priority, "low");
+  assert.equal(calls[0].options.signal?.aborted, false);
+
+  const firstRank = root.querySelector(".oep-scoreboard-rank-badge");
+  assert.equal(firstRank.nextElementSibling?.textContent, "BP #2");
+  assert.equal(
+    root.querySelectorAll(".oep-scoreboard-best-position").length,
+    1,
+    "score not in top 100 renders no badge",
+  );
+
+  // Cached miss does not trigger another fetch on refresh.
+  syncBeatmapScoreboardBestPositions(root);
+  await flush();
+  assert.equal(calls.length, 1);
+  disposeScoreboardBestPositions();
+});
+
+test("disposeScoreboardBestPositions disconnects observer and aborts signal", async () => {
+  let seenSignal;
+  const { root } = setup(makeRow(301, 7001), (_u, _t, _q, options) => {
+    seenSignal = options.signal;
+    return new Promise(() => {});
+  });
+
+  syncBeatmapScoreboardBestPositions(root);
+  const io = FakeIO.all.at(-1);
+  io.showAll();
+  await flush();
+
+  assert.equal(seenSignal.aborted, false);
+  disposeScoreboardBestPositions();
+  assert.equal(io.disconnected, true);
+  assert.equal(seenSignal.aborted, true);
+});
+
+test("refilled row ignores stale response and drops old badge", async () => {
+  let answer;
+  const { root } = setup(
+    makeRow(401, 8001),
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+
+  syncBeatmapScoreboardBestPositions(root);
+  FakeIO.all.at(-1).showAll();
+  await flush();
+
+  // osu-web reuses the row for a different score while the fetch is in flight.
+  root
+    .querySelector("a.beatmap-scoreboard-table__cell-content--score")
+    .setAttribute("href", "https://osu.ppy.sh/scores/osu/8002");
+
+  answer({ ok: true, json: async () => [{ id: 8001 }] });
+  await flush();
+  assert.equal(root.querySelector(".oep-scoreboard-best-position"), null);
+  disposeScoreboardBestPositions();
+});
+
+test("failed request enters backoff instead of retrying immediately on refresh", async () => {
+  let count = 0;
+  const { root } = setup(makeRow(501, 9001), async () => {
+    count += 1;
+    return { ok: false, status: 429, json: async () => ({}) };
+  });
+
+  syncBeatmapScoreboardBestPositions(root);
+  FakeIO.all.at(-1).showAll();
+  await flush();
+  assert.equal(count, 1);
+
+  syncBeatmapScoreboardBestPositions(root);
+  FakeIO.all.at(-1)?.showAll();
+  await flush();
+  assert.equal(count, 1, "error backoff prevents immediate retry");
+  disposeScoreboardBestPositions();
+});

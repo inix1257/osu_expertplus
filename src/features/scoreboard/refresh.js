@@ -3,6 +3,7 @@
  * marking, sort, top panel and global ranks, run after every table change.
  */
 
+import { syncBeatmapScoreboardBestPositions } from "./best-position.js";
 import { syncBeatmapScoreboardGlobalRanks } from "./global-rank.js";
 import { syncMergedNativeRowsHidden } from "./merged-leaderboard.js";
 import {
@@ -38,4 +39,5 @@ export function refreshBeatmapScoreboardTableEnhancements(scoreboardRoot) {
   syncBeatmapRateEditFilterBarVisibility(scoreboardRoot);
   refreshBeatmapScoreTopPanel(scoreboardRoot);
   syncBeatmapScoreboardGlobalRanks(scoreboardRoot);
+  syncBeatmapScoreboardBestPositions(scoreboardRoot);
 }

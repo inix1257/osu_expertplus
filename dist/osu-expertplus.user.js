@@ -4332,7 +4332,9 @@
         offset: query.offset,
         include: "beatmap"
       });
-      return siteFetch(url, SITE_JSON, options);
+      const { signal, ...queueOptions } = options;
+      const init4 = signal ? { ...SITE_JSON, signal } : SITE_JSON;
+      return siteFetch(url, init4, queueOptions);
     }
     function fetchUserExtraPage(userId, page, query) {
       return siteFetch(
@@ -4844,6 +4846,13 @@
         description: "On beatmap leaderboards, shows each player’s global rank next to their username. Requires osu! API credentials.",
         group: "Leaderboard",
         default: true
+      },
+      {
+        id: "beatmapDetail.scoreboardBestPosition",
+        label: "Best performance position",
+        description: "On beatmap leaderboards, shows each score’s position in the player’s top 100 best plays (e.g. BP #12). Fetches players near the viewport in the background via the shared rate limiter.",
+        group: "Leaderboard",
+        default: false
       }
     ];
     const PANEL_HIDDEN_BOOLEAN_DEFAULTS = Object.freeze({
@@ -4963,6 +4972,7 @@
       TAG_COLLAPSE_BUTTONS: "beatmapDetail.tagCollapseButtons",
       MAPPER_TAG_HIGHLIGHT: "beatmapDetail.mapperTagHighlight",
       SCOREBOARD_GLOBAL_RANK: "beatmapDetail.scoreboardGlobalRank",
+      SCOREBOARD_BEST_POSITION: "beatmapDetail.scoreboardBestPosition",
       NAV_RECENT_NOTIFICATION: "header.navRecentNotification"
     });
     return {
@@ -12246,6 +12256,221 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     _scoreboardGlobalRankPending.clear();
   }
 
+  // src/features/scoreboard/best-position.js
+  var SCOREBOARD_BEST_POSITION_BADGE_CLASS = "oep-scoreboard-best-position";
+  var SCOREBOARD_BEST_POSITION_LIMIT = 100;
+  var SCOREBOARD_BEST_POSITION_CACHE_TTL_MS = 10 * 60 * 1e3;
+  var SCOREBOARD_BEST_POSITION_ERROR_BACKOFF_MS = 60 * 1e3;
+  var BADGE_SCORE_ATTR = "data-oep-bp-score";
+  var SCORE_LINK_SEL = "a.beatmap-scoreboard-table__cell-content--score[href]";
+  var _bestPositionCache = /* @__PURE__ */ new Map();
+  var _bestPositionWaiters = /* @__PURE__ */ new Map();
+  var _bestPositionInFlight = /* @__PURE__ */ new Set();
+  var _bestPositionIo = null;
+  var _bestPositionObserved = /* @__PURE__ */ new Set();
+  var _bestPositionAbort = null;
+  function bestPositionCacheKey(mode, userId) {
+    return `${mode}|${userId}`;
+  }
+  function scoreboardRowScoreId(row) {
+    const link = row.querySelector(SCORE_LINK_SEL);
+    const href = link?.getAttribute("href") || "";
+    return href.match(/\/scores\/(?:[^/]+\/)?(\d+)/)?.[1] || null;
+  }
+  function bestPositionBadgeOf(userLink) {
+    const host = userLink.parentElement || userLink;
+    return host.querySelector(`.${SCOREBOARD_BEST_POSITION_BADGE_CLASS}`);
+  }
+  function rankBadgeOf2(userLink) {
+    const host = userLink.parentElement || userLink;
+    return host.querySelector(`.${SCOREBOARD_GLOBAL_RANK_BADGE_CLASS}`);
+  }
+  function paintBestPositionBadge(userLink, scoreId, position) {
+    if (!(userLink instanceof HTMLElement)) return;
+    let badge = bestPositionBadgeOf(userLink);
+    if (position == null) {
+      badge?.remove();
+      return;
+    }
+    const text = `BP #${position}`;
+    if (!(badge instanceof HTMLElement)) {
+      badge = el("span", {
+        class: SCOREBOARD_BEST_POSITION_BADGE_CLASS,
+        title: "Position in best performance"
+      });
+      const anchor = rankBadgeOf2(userLink) || userLink;
+      anchor.insertAdjacentElement("afterend", badge);
+    }
+    badge.setAttribute(BADGE_SCORE_ATTR, scoreId);
+    if (badge.textContent !== text) badge.textContent = text;
+  }
+  function getFreshCacheEntry(mode, userId) {
+    const entry = _bestPositionCache.get(bestPositionCacheKey(mode, userId));
+    if (!entry) return void 0;
+    const ttl = entry.error ? SCOREBOARD_BEST_POSITION_ERROR_BACKOFF_MS : SCOREBOARD_BEST_POSITION_CACHE_TTL_MS;
+    if (Date.now() - entry.ts >= ttl) return void 0;
+    return entry;
+  }
+  function currentAbortSignal() {
+    if (typeof AbortController !== "function") return void 0;
+    if (!_bestPositionAbort || _bestPositionAbort.signal.aborted) {
+      _bestPositionAbort = new AbortController();
+    }
+    return _bestPositionAbort.signal;
+  }
+  function notifyWaiters(key, positions) {
+    const waiters = _bestPositionWaiters.get(key) || [];
+    _bestPositionWaiters.delete(key);
+    if (!positions || !settings().isEnabled(settingIds().SCOREBOARD_BEST_POSITION)) {
+      return;
+    }
+    for (const { row, userLink, userId, scoreId } of waiters) {
+      if (!row.isConnected || !userLink.isConnected || scoreboardRowUserId(row) !== userId || scoreboardRowScoreId(row) !== scoreId) {
+        continue;
+      }
+      paintBestPositionBadge(userLink, scoreId, positions.get(scoreId) ?? null);
+    }
+  }
+  function requestBestPosition(row) {
+    if (!settings().isEnabled(settingIds().SCOREBOARD_BEST_POSITION)) return;
+    if (isScoreboardRowHidden(row)) return;
+    const userLink = row.querySelector("a.js-usercard");
+    if (!(userLink instanceof HTMLElement)) return;
+    const userId = scoreboardRowUserId(row);
+    if (userId == null) return;
+    const scoreId = scoreboardRowScoreId(row);
+    if (!scoreId) return;
+    const mode = getBeatmapPageRuleset() || "osu";
+    const key = bestPositionCacheKey(mode, userId);
+    const cached = getFreshCacheEntry(mode, userId);
+    if (cached) {
+      if (cached.positions) {
+        paintBestPositionBadge(
+          userLink,
+          scoreId,
+          cached.positions.get(scoreId) ?? null
+        );
+      }
+      return;
+    }
+    let waiters = _bestPositionWaiters.get(key);
+    if (!waiters) {
+      waiters = [];
+      _bestPositionWaiters.set(key, waiters);
+    }
+    waiters.push({ row, userLink, userId, scoreId, mode });
+    if (_bestPositionInFlight.has(key)) return;
+    _bestPositionInFlight.add(key);
+    const signal = currentAbortSignal();
+    Promise.resolve().then(async () => {
+      const resp = await OsuExpertPlus.api.fetchUserScoresPage(
+        userId,
+        "best",
+        { mode, limit: SCOREBOARD_BEST_POSITION_LIMIT, offset: 0 },
+        { priority: "low", signal }
+      );
+      if (!resp.ok) throw new Error(`best scores ${resp.status}`);
+      const body = await resp.json();
+      const items = Array.isArray(body) ? body : Array.isArray(body?.items) ? body.items : [];
+      const positions = /* @__PURE__ */ new Map();
+      items.forEach((score, idx) => {
+        if (score?.id != null) positions.set(String(score.id), idx + 1);
+      });
+      _bestPositionCache.set(key, { positions, ts: Date.now() });
+      notifyWaiters(key, positions);
+    }).catch((err) => {
+      if (err?.name !== "AbortError" && !signal?.aborted) {
+        _bestPositionCache.set(key, {
+          positions: null,
+          ts: Date.now(),
+          error: true
+        });
+      }
+      _bestPositionWaiters.delete(key);
+    }).finally(() => {
+      _bestPositionInFlight.delete(key);
+    });
+  }
+  function bestPositionIo() {
+    if (!_bestPositionIo) {
+      _bestPositionIo = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            _bestPositionIo?.unobserve(entry.target);
+            _bestPositionObserved.delete(entry.target);
+            if (entry.target instanceof HTMLElement) {
+              requestBestPosition(entry.target);
+            }
+          }
+        },
+        { rootMargin: "200px 0px" }
+      );
+    }
+    return _bestPositionIo;
+  }
+  function syncBeatmapScoreboardBestPositions(scoreboardRoot) {
+    if (!(scoreboardRoot instanceof HTMLElement)) return;
+    const rows = Array.from(scoreboardRoot.querySelectorAll(SCOREBOARD_ROW_SEL));
+    for (const row of _bestPositionObserved) {
+      if (!row.isConnected) {
+        _bestPositionIo?.unobserve(row);
+        _bestPositionObserved.delete(row);
+      }
+    }
+    if (!settings().isEnabled(settingIds().SCOREBOARD_BEST_POSITION)) {
+      disposeScoreboardBestPositions();
+      for (const row of rows) {
+        row.querySelector(`.${SCOREBOARD_BEST_POSITION_BADGE_CLASS}`)?.remove();
+      }
+      return;
+    }
+    const mode = getBeatmapPageRuleset() || "osu";
+    const io = bestPositionIo();
+    for (const row of rows) {
+      if (!(row instanceof HTMLElement) || isScoreboardRowHidden(row)) {
+        continue;
+      }
+      const userLink = row.querySelector("a.js-usercard");
+      if (!(userLink instanceof HTMLElement)) continue;
+      const userId = scoreboardRowUserId(row);
+      if (userId == null) continue;
+      const scoreId = scoreboardRowScoreId(row);
+      const stale = bestPositionBadgeOf(userLink);
+      if (!scoreId) {
+        stale?.remove();
+        continue;
+      }
+      if (stale && stale.getAttribute(BADGE_SCORE_ATTR) !== scoreId) {
+        stale.remove();
+      }
+      const cached = getFreshCacheEntry(mode, userId);
+      if (cached) {
+        if (cached.positions) {
+          paintBestPositionBadge(
+            userLink,
+            scoreId,
+            cached.positions.get(scoreId) ?? null
+          );
+        }
+        continue;
+      }
+      if (!_bestPositionObserved.has(row)) {
+        _bestPositionObserved.add(row);
+        io.observe(row);
+      }
+    }
+  }
+  function disposeScoreboardBestPositions() {
+    _bestPositionIo?.disconnect();
+    _bestPositionIo = null;
+    _bestPositionObserved.clear();
+    _bestPositionAbort?.abort();
+    _bestPositionAbort = null;
+    _bestPositionWaiters.clear();
+    _bestPositionInFlight.clear();
+  }
+
   // src/features/scoreboard/tools-row.js
   var TOOLS_ROW_WATCH_SEL = [
     ".beatmapset-scoreboard",
@@ -13659,7 +13884,8 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     const first = window.setTimeout(run, 32);
     const unsubSettings = [
       settingIds().SCORE_PP_DECIMALS,
-      settingIds().SCOREBOARD_GLOBAL_RANK
+      settingIds().SCOREBOARD_GLOBAL_RANK,
+      settingIds().SCOREBOARD_BEST_POSITION
     ].map((id) => settings().onChange(id, run));
     return () => {
       window.clearTimeout(first);
@@ -14050,6 +14276,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     syncBeatmapRateEditFilterBarVisibility(scoreboardRoot);
     refreshBeatmapScoreTopPanel(scoreboardRoot);
     syncBeatmapScoreboardGlobalRanks(scoreboardRoot);
+    syncBeatmapScoreboardBestPositions(scoreboardRoot);
   }
 
   // src/features/scoreboard/merged-leaderboard.js
@@ -15821,6 +16048,17 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     background: hsla(0, 0%, 100%, 0.08);
     vertical-align: middle;
   }
+  /* Best performance position badge (e.g. BP #12) next to the username / global rank. */
+  .oep-scoreboard-best-position {
+    display: inline-flex;
+    align-items: baseline;
+    margin-left: 0.35em;
+    font-size: 0.75em;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.8;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
   /* Prevent overflow when the mod extender tab sits next to the icon. */
   .beatmapset-scoreboard .beatmap-scoreboard-table__mods .beatmap-scoreboard-mod {
     overflow: visible;
@@ -16346,6 +16584,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       "scoreboard table"
     );
     bag.add(disposeScoreboardGlobalRanks);
+    bag.add(disposeScoreboardBestPositions);
     mountSettingFeature(
       bag,
       settings(),

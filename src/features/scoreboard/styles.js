@@ -123,6 +123,17 @@ export const SCOREBOARD_CSS = `
     background: hsla(0, 0%, 100%, 0.08);
     vertical-align: middle;
   }
+  /* Best performance position badge (e.g. BP #12) next to the username / global rank. */
+  .oep-scoreboard-best-position {
+    display: inline-flex;
+    align-items: baseline;
+    margin-left: 0.35em;
+    font-size: 0.75em;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.8;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
   /* Prevent overflow when the mod extender tab sits next to the icon. */
   .beatmapset-scoreboard .beatmap-scoreboard-table__mods .beatmap-scoreboard-mod {
     overflow: visible;
