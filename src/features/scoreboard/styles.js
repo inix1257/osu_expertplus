@@ -134,6 +134,10 @@ export const SCOREBOARD_CSS = `
     white-space: nowrap;
     vertical-align: middle;
   }
+  .oep-scoreboard-best-position--other {
+    color: #c4b5fd;
+    opacity: 0.85;
+  }
   .oep-scoreboard-best-position--miss {
     opacity: 0.45;
   }

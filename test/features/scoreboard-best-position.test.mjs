@@ -338,6 +338,52 @@ test("ruleset change while a request is in flight skips painting the stale badge
   disposeScoreboardBestPositions();
 });
 
+test("different score on the same beatmap in top 100 shows BP ≠#N with hover details", async () => {
+  const { root } = setup(makeRow(850, 14001), async () => ({
+    ok: true,
+    json: async () => [
+      { id: 1 },
+      {
+        id: 14002,
+        beatmap: { id: 2 },
+        accuracy: 0.9912,
+        rank: "S",
+        mods: [
+          { acronym: "HD" },
+          { acronym: "DT", settings: { speed_change: 1.35 } },
+        ],
+        pp: 612.345,
+        max_combo: 1234,
+        total_score: 1023456,
+        ended_at: "2026-12-10T12:00:00Z",
+      },
+    ],
+  }));
+
+  syncBeatmapScoreboardBestPositions(root);
+  FakeIO.all.at(-1).showAll();
+  await flush();
+
+  const row = root.querySelector(".beatmap-scoreboard-table__body-row");
+  const badge = row.querySelector(".oep-scoreboard-best-position");
+  assert.equal(row.getAttribute("data-oep-bp-status"), "other");
+  assert.equal(badge?.textContent, "BP ≠#2");
+  assert.equal(
+    badge?.classList.contains("oep-scoreboard-best-position--other"),
+    true,
+  );
+  const title = badge?.getAttribute("title") || "";
+  assert.match(title, /Different score on this map is BP #2/);
+  assert.match(title, /99\.12%/);
+  assert.match(title, /\bS\b/);
+  assert.match(title, /\+DT\(1\.35×\)HD/);
+  assert.match(title, /612\.35pp/);
+  assert.match(title, /1,234x/);
+  assert.match(title, /Score: 1,023,456/);
+  assert.match(title, /2026-12-10/);
+  disposeScoreboardBestPositions();
+});
+
 test("HTTP 429 triggers a shared cooldown and auto-retries deferred rows after it ends", async () => {
   const attempts = new Map();
   const { root } = setup(

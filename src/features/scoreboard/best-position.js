@@ -5,8 +5,21 @@
  */
 
 import { createLogger } from "../../core/log.js";
+import {
+  modAcronym,
+  modRateLabel,
+  RATE_DISPLAY,
+  sortModsForDisplay,
+} from "../../osu/mods.js";
+import {
+  ACCURACY_FORMAT,
+  formatAccuracy,
+  formatCombo,
+  scoreGrade,
+} from "../../osu/score.js";
 import { el, settingIds, settings } from "../legacy.js";
 import {
+  getBeatmapPageBeatmapId,
   getBeatmapPageRuleset,
   isScoreboardRowHidden,
   SCOREBOARD_ROW_SEL,
@@ -30,12 +43,18 @@ const SCORE_LINK_SEL = "a.beatmap-scoreboard-table__cell-content--score[href]";
 const log = createLogger("scoreboard/best-position");
 
 /**
- * @typedef {{ positions: Map<string, number>|null, ts: number, error?: boolean }} BestPositionCacheEntry
+ * @typedef {{ position: number, tooltip: string }} OtherBpEntry
+ * @typedef {{
+ *   positions: Map<string, number>|null,
+ *   byBeatmap: Map<string, OtherBpEntry>|null,
+ *   ts: number,
+ *   error?: boolean,
+ * }} BestPositionCacheEntry
  * @type {Map<string, BestPositionCacheEntry>}
  */
 const _bestPositionCache = new Map();
 
-/** @typedef {{ row: HTMLElement, userLink: HTMLElement, userId: number, scoreId: string, mode: string }} BestPositionWaiter */
+/** @typedef {{ row: HTMLElement, userLink: HTMLElement, userId: number, scoreId: string, mode: string, beatmapId: string|null }} BestPositionWaiter */
 /** @type {Map<string, BestPositionWaiter[]>} */
 const _bestPositionWaiters = new Map();
 
@@ -94,6 +113,10 @@ const BADGE_STATE_META = Object.freeze({
     className: SCOREBOARD_BEST_POSITION_BADGE_CLASS,
     title: "Position in best performance",
   },
+  other: {
+    className: `${SCOREBOARD_BEST_POSITION_BADGE_CLASS} ${SCOREBOARD_BEST_POSITION_BADGE_CLASS}--other`,
+    title: "Different score on this map is in best performance",
+  },
   miss: {
     className: `${SCOREBOARD_BEST_POSITION_BADGE_CLASS} ${SCOREBOARD_BEST_POSITION_BADGE_CLASS}--miss`,
     text: "BP ✕",
@@ -117,31 +140,114 @@ const BADGE_STATE_META = Object.freeze({
 });
 
 /**
+ * Formats a compact multi-line tooltip describing the BP score that sits on
+ * the same beatmap when the leaderboard row shows a different play.
+ * @param {object} score
+ * @param {number} position
+ * @returns {string}
+ */
+function formatOtherBpTooltip(score, position) {
+  const lines = [`Different score on this map is BP #${position}`];
+  const stats = [];
+  if (score?.accuracy != null) {
+    const acc = formatAccuracy(score.accuracy, ACCURACY_FORMAT.scoreboard);
+    if (acc) stats.push(acc);
+  }
+  if (score?.rank != null) {
+    stats.push(scoreGrade(score));
+  }
+  if (Array.isArray(score?.mods)) {
+    const modText = sortModsForDisplay(score.mods)
+      .map((m) => {
+        const ac = modAcronym(m);
+        if (!ac) return "";
+        const rate = modRateLabel(m, RATE_DISPLAY.scoreboard);
+        return rate ? `${ac}(${rate})` : ac;
+      })
+      .filter(Boolean)
+      .join("");
+    stats.push(modText ? `+${modText}` : "NM");
+  }
+  const pp = score?.pp != null ? Number(score.pp) : NaN;
+  if (Number.isFinite(pp)) stats.push(`${pp.toFixed(2)}pp`);
+  const combo = score?.max_combo != null ? Number(score.max_combo) : NaN;
+  if (Number.isFinite(combo) && combo > 0) stats.push(formatCombo(combo));
+  if (stats.length) lines.push(stats.join(" · "));
+
+  const extra = [];
+  const total = Number(score?.total_score ?? score?.score);
+  if (Number.isFinite(total) && total > 0) {
+    extra.push(`Score: ${total.toLocaleString("en-US")}`);
+  }
+  const dateRaw = String(score?.ended_at || score?.created_at || "");
+  if (/^\d{4}-\d{2}-\d{2}/.test(dateRaw)) extra.push(dateRaw.slice(0, 10));
+  if (extra.length) lines.push(extra.join(" · "));
+
+  return lines.join("\n");
+}
+
+/**
+ * @param {BestPositionCacheEntry} entry
+ * @param {string} scoreId
+ * @param {string|null} beatmapId
+ * @returns {{ status: "loaded"|"other"|"miss", position?: number, title?: string }}
+ */
+function resolveCachedScoreState(entry, scoreId, beatmapId) {
+  const exact = entry.positions?.get(scoreId);
+  if (exact != null) return { status: "loaded", position: exact };
+  if (beatmapId) {
+    const other = entry.byBeatmap?.get(beatmapId);
+    if (other) {
+      return {
+        status: "other",
+        position: other.position,
+        title: other.tooltip,
+      };
+    }
+  }
+  return { status: "miss" };
+}
+
+/**
  * @param {HTMLElement} row
  * @param {HTMLElement} userLink
  * @param {string} scoreId
- * @param {"pending"|"loaded"|"miss"|"cooldown"|"error"} status
- * @param {number|null} [position]  1-based BP rank when status is "loaded"
+ * @param {"pending"|"loaded"|"other"|"miss"|"cooldown"|"error"} status
+ * @param {number|null} [position]  1-based BP rank for "loaded" / "other"
+ * @param {string} [titleOverride]  tooltip override (used for "other")
  */
-function applyRowState(row, userLink, scoreId, status, position = null) {
+function applyRowState(
+  row,
+  userLink,
+  scoreId,
+  status,
+  position = null,
+  titleOverride = "",
+) {
   if (row.getAttribute(ROW_STATUS_ATTR) !== status) {
     row.setAttribute(ROW_STATUS_ATTR, status);
   }
   if (!(userLink instanceof HTMLElement)) return;
   const meta = BADGE_STATE_META[status];
-  const text = status === "loaded" ? `BP #${position}` : meta.text;
+  const text =
+    status === "loaded"
+      ? `BP #${position}`
+      : status === "other"
+        ? `BP ≠#${position}`
+        : meta.text;
+  const title = titleOverride || meta.title;
   let badge = bestPositionBadgeOf(userLink);
   if (!(badge instanceof HTMLElement)) {
     badge = el("span", {
       class: meta.className,
-      title: meta.title,
+      title,
     });
     const anchor = rankBadgeOf(userLink) || userLink;
     anchor.insertAdjacentElement("afterend", badge);
   } else {
     if (badge.className !== meta.className) badge.className = meta.className;
-    if (badge.getAttribute("title") !== meta.title) {
-      badge.setAttribute("title", meta.title);
+    if (badge.getAttribute("title") !== title) {
+      badge.setAttribute("title", title);
     }
   }
   badge.setAttribute(BADGE_SCORE_ATTR, scoreId);
@@ -178,15 +284,17 @@ function currentAbortSignal() {
  * @param {number} userId
  * @param {string} scoreId
  * @param {string} mode
+ * @param {string|null} beatmapId
  */
-function hasWaiter(waiters, row, userId, scoreId, mode) {
+function hasWaiter(waiters, row, userId, scoreId, mode, beatmapId) {
   return Boolean(
     waiters?.some(
       (w) =>
         w.row === row &&
         w.userId === userId &&
         w.scoreId === scoreId &&
-        w.mode === mode,
+        w.mode === mode &&
+        w.beatmapId === beatmapId,
     ),
   );
 }
@@ -261,20 +369,25 @@ function markWaitersStatus(key, status) {
   }
 }
 
-/** @param {string} key */
-function notifyWaiters(key, positions) {
+/**
+ * @param {string} key
+ * @param {BestPositionCacheEntry} entry
+ */
+function notifyWaiters(key, entry) {
   const waiters = _bestPositionWaiters.get(key) || [];
   _bestPositionWaiters.delete(key);
   if (
-    !positions ||
+    !entry.positions ||
     !settings().isEnabled(settingIds().SCOREBOARD_BEST_POSITION)
   ) {
     return;
   }
   const currentMode = getBeatmapPageRuleset() || "osu";
-  for (const { row, userLink, userId, scoreId, mode } of waiters) {
+  const currentBeatmapId = getBeatmapPageBeatmapId();
+  for (const { row, userLink, userId, scoreId, mode, beatmapId } of waiters) {
     if (
       mode !== currentMode ||
+      beatmapId !== currentBeatmapId ||
       !row.isConnected ||
       !userLink.isConnected ||
       scoreboardRowUserId(row) !== userId ||
@@ -282,8 +395,15 @@ function notifyWaiters(key, positions) {
     ) {
       continue;
     }
-    const pos = positions.get(scoreId) ?? null;
-    applyRowState(row, userLink, scoreId, pos != null ? "loaded" : "miss", pos);
+    const resolved = resolveCachedScoreState(entry, scoreId, beatmapId);
+    applyRowState(
+      row,
+      userLink,
+      scoreId,
+      resolved.status,
+      resolved.position ?? null,
+      resolved.title || "",
+    );
   }
 }
 
@@ -302,18 +422,20 @@ function requestBestPosition(row) {
   const scoreId = scoreboardRowScoreId(row);
   if (!scoreId) return;
   const mode = getBeatmapPageRuleset() || "osu";
+  const beatmapId = getBeatmapPageBeatmapId();
   const key = bestPositionCacheKey(mode, userId);
 
   const cached = getFreshCacheEntry(mode, userId);
   if (cached) {
     if (cached.positions) {
-      const pos = cached.positions.get(scoreId) ?? null;
+      const resolved = resolveCachedScoreState(cached, scoreId, beatmapId);
       applyRowState(
         row,
         userLink,
         scoreId,
-        pos != null ? "loaded" : "miss",
-        pos,
+        resolved.status,
+        resolved.position ?? null,
+        resolved.title || "",
       );
     } else {
       applyRowState(row, userLink, scoreId, "error");
@@ -331,8 +453,8 @@ function requestBestPosition(row) {
     waiters = [];
     _bestPositionWaiters.set(key, waiters);
   }
-  if (!hasWaiter(waiters, row, userId, scoreId, mode)) {
-    waiters.push({ row, userLink, userId, scoreId, mode });
+  if (!hasWaiter(waiters, row, userId, scoreId, mode, beatmapId)) {
+    waiters.push({ row, userLink, userId, scoreId, mode, beatmapId });
   }
   applyRowState(row, userLink, scoreId, "pending");
   if (_bestPositionInFlight.has(key)) return;
@@ -372,17 +494,33 @@ function requestBestPosition(row) {
           : [];
       /** @type {Map<string, number>} */
       const positions = new Map();
+      /** @type {Map<string, OtherBpEntry>} */
+      const byBeatmap = new Map();
       items.forEach((score, idx) => {
-        if (score?.id != null) positions.set(String(score.id), idx + 1);
+        const position = idx + 1;
+        if (score?.id != null) positions.set(String(score.id), position);
+        if (score?.legacy_score_id != null) {
+          positions.set(String(score.legacy_score_id), position);
+        }
+        const bmId = score?.beatmap?.id ?? score?.beatmap_id;
+        if (bmId != null && !byBeatmap.has(String(bmId))) {
+          byBeatmap.set(String(bmId), {
+            position,
+            tooltip: formatOtherBpTooltip(score, position),
+          });
+        }
       });
-      _bestPositionCache.set(key, { positions, ts: Date.now() });
-      notifyWaiters(key, positions);
+      /** @type {BestPositionCacheEntry} */
+      const entry = { positions, byBeatmap, ts: Date.now() };
+      _bestPositionCache.set(key, entry);
+      notifyWaiters(key, entry);
     })
     .catch((err) => {
       if (_bestPositionInFlight.get(key) !== token) return;
       if (err?.name !== "AbortError" && !signal?.aborted) {
         _bestPositionCache.set(key, {
           positions: null,
+          byBeatmap: null,
           ts: Date.now(),
           error: true,
         });
@@ -448,6 +586,7 @@ export function syncBeatmapScoreboardBestPositions(scoreboardRoot) {
   }
 
   const mode = getBeatmapPageRuleset() || "osu";
+  const beatmapId = getBeatmapPageBeatmapId();
   const io = bestPositionIo();
 
   for (const row of rows) {
@@ -473,13 +612,14 @@ export function syncBeatmapScoreboardBestPositions(scoreboardRoot) {
     const cached = getFreshCacheEntry(mode, userId);
     if (cached) {
       if (cached.positions) {
-        const pos = cached.positions.get(scoreId) ?? null;
+        const resolved = resolveCachedScoreState(cached, scoreId, beatmapId);
         applyRowState(
           row,
           userLink,
           scoreId,
-          pos != null ? "loaded" : "miss",
-          pos,
+          resolved.status,
+          resolved.position ?? null,
+          resolved.title || "",
         );
       } else {
         applyRowState(row, userLink, scoreId, "error");
@@ -497,6 +637,7 @@ export function syncBeatmapScoreboardBestPositions(scoreboardRoot) {
         userId,
         scoreId,
         mode,
+        beatmapId,
       )
     ) {
       continue;
