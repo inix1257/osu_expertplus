@@ -146,14 +146,15 @@ test("fetches with low priority and AbortSignal, deduplicates per user, and pain
 
   const firstRank = root.querySelector(".oep-scoreboard-rank-badge");
   assert.equal(firstRank.nextElementSibling?.textContent, "BP #2");
-  assert.equal(
-    root.querySelectorAll(".oep-scoreboard-best-position").length,
-    1,
-    "score not in top 100 renders no badge",
-  );
   const rows = root.querySelectorAll(".beatmap-scoreboard-table__body-row");
   assert.equal(rows[0].getAttribute("data-oep-bp-status"), "loaded");
   assert.equal(rows[1].getAttribute("data-oep-bp-status"), "miss");
+  const missBadge = rows[1].querySelector(".oep-scoreboard-best-position");
+  assert.equal(missBadge?.textContent, "BP >100");
+  assert.equal(
+    missBadge?.classList.contains("oep-scoreboard-best-position--miss"),
+    true,
+  );
 
   // Cached miss does not trigger another fetch on refresh.
   syncBeatmapScoreboardBestPositions(root);
@@ -175,6 +176,12 @@ test("disposeScoreboardBestPositions disconnects observer and aborts signal", as
   await flush();
 
   assert.equal(seenSignal.aborted, false);
+  const pendingBadge = root.querySelector(".oep-scoreboard-best-position");
+  assert.equal(pendingBadge?.textContent, "BP …");
+  assert.equal(
+    pendingBadge?.classList.contains("oep-scoreboard-best-position--pending"),
+    true,
+  );
   disposeScoreboardBestPositions();
   assert.equal(io.disconnected, true);
   assert.equal(seenSignal.aborted, true);
@@ -201,7 +208,15 @@ test("refilled row ignores stale response and drops old badge", async () => {
 
   answer({ ok: true, json: async () => [{ id: 8001 }] });
   await flush();
-  assert.equal(root.querySelector(".oep-scoreboard-best-position"), null);
+  assert.notEqual(
+    root.querySelector(".oep-scoreboard-best-position")?.textContent,
+    "BP #1",
+  );
+  // Next sync drops the stale 8001 badge and shows the cached miss for 8002.
+  syncBeatmapScoreboardBestPositions(root);
+  const badge = root.querySelector(".oep-scoreboard-best-position");
+  assert.equal(badge?.getAttribute("data-oep-bp-score"), "8002");
+  assert.equal(badge?.textContent, "BP >100");
   disposeScoreboardBestPositions();
 });
 
@@ -221,11 +236,13 @@ test("failed request enters backoff instead of retrying immediately on refresh",
   FakeIO.all.at(-1)?.showAll();
   await flush();
   assert.equal(count, 1, "error backoff prevents immediate retry");
+  const row = root.querySelector(".beatmap-scoreboard-table__body-row");
+  assert.equal(row.getAttribute("data-oep-bp-status"), "error");
+  const errBadge = row.querySelector(".oep-scoreboard-best-position");
+  assert.equal(errBadge?.textContent, "BP !");
   assert.equal(
-    root
-      .querySelector(".beatmap-scoreboard-table__body-row")
-      .getAttribute("data-oep-bp-status"),
-    "error",
+    errBadge?.classList.contains("oep-scoreboard-best-position--error"),
+    true,
   );
   disposeScoreboardBestPositions();
 });
@@ -314,7 +331,10 @@ test("ruleset change while a request is in flight skips painting the stale badge
   window.location.hash = "#taiko/2";
   resolveFetch({ ok: true, json: async () => [{ id: 12001 }] });
   await flush();
-  assert.equal(root.querySelector(".oep-scoreboard-best-position"), null);
+  assert.notEqual(
+    root.querySelector(".oep-scoreboard-best-position")?.textContent,
+    "BP #1",
+  );
   disposeScoreboardBestPositions();
 });
 
@@ -346,6 +366,16 @@ test("HTTP 429 triggers a shared cooldown and auto-retries deferred rows after i
   const rows = root.querySelectorAll(".beatmap-scoreboard-table__body-row");
   assert.equal(rows[0].getAttribute("data-oep-bp-status"), "cooldown");
   assert.equal(rows[1].getAttribute("data-oep-bp-status"), "cooldown");
+  assert.equal(
+    rows[0].querySelector(".oep-scoreboard-best-position")?.textContent,
+    "BP ↻",
+  );
+  assert.equal(
+    rows[0]
+      .querySelector(".oep-scoreboard-best-position")
+      ?.classList.contains("oep-scoreboard-best-position--cooldown"),
+    true,
+  );
 
   // Extra refresh during cooldown does not hammer the endpoint.
   const duringCooldown = [...attempts.values()].reduce((a, b) => a + b, 0);

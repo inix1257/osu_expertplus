@@ -89,26 +89,60 @@ function rankBadgeOf(userLink) {
   return host.querySelector(`.${SCOREBOARD_GLOBAL_RANK_BADGE_CLASS}`);
 }
 
+const BADGE_STATE_META = Object.freeze({
+  loaded: {
+    className: SCOREBOARD_BEST_POSITION_BADGE_CLASS,
+    title: "Position in best performance",
+  },
+  miss: {
+    className: `${SCOREBOARD_BEST_POSITION_BADGE_CLASS} ${SCOREBOARD_BEST_POSITION_BADGE_CLASS}--miss`,
+    text: "BP >100",
+    title: "Not in top 100 best performance",
+  },
+  pending: {
+    className: `${SCOREBOARD_BEST_POSITION_BADGE_CLASS} ${SCOREBOARD_BEST_POSITION_BADGE_CLASS}--pending`,
+    text: "BP …",
+    title: "Loading best performance position…",
+  },
+  cooldown: {
+    className: `${SCOREBOARD_BEST_POSITION_BADGE_CLASS} ${SCOREBOARD_BEST_POSITION_BADGE_CLASS}--cooldown`,
+    text: "BP ↻",
+    title: "Rate limited (429) — retrying automatically",
+  },
+  error: {
+    className: `${SCOREBOARD_BEST_POSITION_BADGE_CLASS} ${SCOREBOARD_BEST_POSITION_BADGE_CLASS}--error`,
+    text: "BP !",
+    title: "Failed to load best performance position",
+  },
+});
+
 /**
+ * @param {HTMLElement} row
  * @param {HTMLElement} userLink
  * @param {string} scoreId
- * @param {number|null} position  1-based BP rank, or null when not in top 100
+ * @param {"pending"|"loaded"|"miss"|"cooldown"|"error"} status
+ * @param {number|null} [position]  1-based BP rank when status is "loaded"
  */
-function paintBestPositionBadge(userLink, scoreId, position) {
-  if (!(userLink instanceof HTMLElement)) return;
-  let badge = bestPositionBadgeOf(userLink);
-  if (position == null) {
-    badge?.remove();
-    return;
+function applyRowState(row, userLink, scoreId, status, position = null) {
+  if (row.getAttribute(ROW_STATUS_ATTR) !== status) {
+    row.setAttribute(ROW_STATUS_ATTR, status);
   }
-  const text = `BP #${position}`;
+  if (!(userLink instanceof HTMLElement)) return;
+  const meta = BADGE_STATE_META[status];
+  const text = status === "loaded" ? `BP #${position}` : meta.text;
+  let badge = bestPositionBadgeOf(userLink);
   if (!(badge instanceof HTMLElement)) {
     badge = el("span", {
-      class: SCOREBOARD_BEST_POSITION_BADGE_CLASS,
-      title: "Position in best performance",
+      class: meta.className,
+      title: meta.title,
     });
     const anchor = rankBadgeOf(userLink) || userLink;
     anchor.insertAdjacentElement("afterend", badge);
+  } else {
+    if (badge.className !== meta.className) badge.className = meta.className;
+    if (badge.getAttribute("title") !== meta.title) {
+      badge.setAttribute("title", meta.title);
+    }
   }
   badge.setAttribute(BADGE_SCORE_ATTR, scoreId);
   if (badge.textContent !== text) badge.textContent = text;
@@ -157,16 +191,6 @@ function hasWaiter(waiters, row, userId, scoreId, mode) {
   );
 }
 
-/**
- * @param {HTMLElement} row
- * @param {"pending"|"loaded"|"miss"|"cooldown"|"error"} status
- */
-function setRowStatus(row, status) {
-  if (row.getAttribute(ROW_STATUS_ATTR) !== status) {
-    row.setAttribute(ROW_STATUS_ATTR, status);
-  }
-}
-
 /** @param {Response} resp */
 function cooldownMsFromResponse(resp) {
   const retryAfter = Number(resp.headers?.get?.("Retry-After"));
@@ -188,7 +212,13 @@ function scheduleCooldownRetry() {
 /** @param {HTMLElement} row */
 function deferRowForRetry(row) {
   _bestPositionRetryQueue.add(row);
-  setRowStatus(row, "cooldown");
+  const userLink = row.querySelector("a.js-usercard");
+  const scoreId = scoreboardRowScoreId(row);
+  if (userLink instanceof HTMLElement && scoreId) {
+    applyRowState(row, userLink, scoreId, "cooldown");
+  } else if (row.getAttribute(ROW_STATUS_ATTR) !== "cooldown") {
+    row.setAttribute(ROW_STATUS_ATTR, "cooldown");
+  }
   scheduleCooldownRetry();
 }
 
@@ -217,7 +247,7 @@ function flushCooldownRetries() {
 function markWaitersStatus(key, status) {
   const waiters = _bestPositionWaiters.get(key) || [];
   const currentMode = getBeatmapPageRuleset() || "osu";
-  for (const { row, userId, scoreId, mode } of waiters) {
+  for (const { row, userLink, userId, scoreId, mode } of waiters) {
     if (
       mode !== currentMode ||
       !row.isConnected ||
@@ -227,7 +257,7 @@ function markWaitersStatus(key, status) {
       continue;
     }
     if (status === "cooldown") deferRowForRetry(row);
-    else setRowStatus(row, status);
+    else applyRowState(row, userLink, scoreId, status);
   }
 }
 
@@ -253,8 +283,7 @@ function notifyWaiters(key, positions) {
       continue;
     }
     const pos = positions.get(scoreId) ?? null;
-    paintBestPositionBadge(userLink, scoreId, pos);
-    setRowStatus(row, pos != null ? "loaded" : "miss");
+    applyRowState(row, userLink, scoreId, pos != null ? "loaded" : "miss", pos);
   }
 }
 
@@ -279,10 +308,15 @@ function requestBestPosition(row) {
   if (cached) {
     if (cached.positions) {
       const pos = cached.positions.get(scoreId) ?? null;
-      paintBestPositionBadge(userLink, scoreId, pos);
-      setRowStatus(row, pos != null ? "loaded" : "miss");
+      applyRowState(
+        row,
+        userLink,
+        scoreId,
+        pos != null ? "loaded" : "miss",
+        pos,
+      );
     } else {
-      setRowStatus(row, "error");
+      applyRowState(row, userLink, scoreId, "error");
     }
     return;
   }
@@ -300,7 +334,7 @@ function requestBestPosition(row) {
   if (!hasWaiter(waiters, row, userId, scoreId, mode)) {
     waiters.push({ row, userLink, userId, scoreId, mode });
   }
-  setRowStatus(row, "pending");
+  applyRowState(row, userLink, scoreId, "pending");
   if (_bestPositionInFlight.has(key)) return;
   const token = {};
   _bestPositionInFlight.set(key, token);
@@ -440,10 +474,15 @@ export function syncBeatmapScoreboardBestPositions(scoreboardRoot) {
     if (cached) {
       if (cached.positions) {
         const pos = cached.positions.get(scoreId) ?? null;
-        paintBestPositionBadge(userLink, scoreId, pos);
-        setRowStatus(row, pos != null ? "loaded" : "miss");
+        applyRowState(
+          row,
+          userLink,
+          scoreId,
+          pos != null ? "loaded" : "miss",
+          pos,
+        );
       } else {
-        setRowStatus(row, "error");
+        applyRowState(row, userLink, scoreId, "error");
       }
       continue;
     }

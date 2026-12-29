@@ -130,9 +130,38 @@ export const SCOREBOARD_CSS = `
     margin-left: 0.35em;
     font-size: 0.75em;
     font-variant-numeric: tabular-nums;
-    opacity: 0.8;
+    opacity: 0.85;
     white-space: nowrap;
     vertical-align: middle;
+  }
+  .oep-scoreboard-best-position--miss {
+    opacity: 0.45;
+  }
+  .oep-scoreboard-best-position--pending {
+    opacity: 0.55;
+    animation: oep-bp-pulse 1.2s ease-in-out infinite;
+  }
+  .oep-scoreboard-best-position--cooldown {
+    color: hsl(40 85% 68%);
+    opacity: 0.8;
+  }
+  .oep-scoreboard-best-position--error {
+    color: #e05c5c;
+    opacity: 0.85;
+  }
+  @keyframes oep-bp-pulse {
+    0%,
+    100% {
+      opacity: 0.35;
+    }
+    50% {
+      opacity: 0.75;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .oep-scoreboard-best-position--pending {
+      animation: none;
+    }
   }
   /* Prevent overflow when the mod extender tab sits next to the icon. */
   .beatmapset-scoreboard .beatmap-scoreboard-table__mods .beatmap-scoreboard-mod {
