@@ -96,6 +96,9 @@ test("disabled setting removes badges and makes no requests", async () => {
     { enabled: false },
   );
   root
+    .querySelector(".beatmap-scoreboard-table__body-row")
+    .setAttribute("data-oep-bp-status", "loaded");
+  root
     .querySelector(".js-usercard")
     .insertAdjacentHTML(
       "afterend",
@@ -106,6 +109,12 @@ test("disabled setting removes badges and makes no requests", async () => {
   await flush();
   assert.equal(calls.length, 0);
   assert.equal(root.querySelector(".oep-scoreboard-best-position"), null);
+  assert.equal(
+    root
+      .querySelector(".beatmap-scoreboard-table__body-row")
+      .getAttribute("data-oep-bp-status"),
+    null,
+  );
   assert.equal(FakeIO.all.length, 0);
 });
 
@@ -142,6 +151,9 @@ test("fetches with low priority and AbortSignal, deduplicates per user, and pain
     1,
     "score not in top 100 renders no badge",
   );
+  const rows = root.querySelectorAll(".beatmap-scoreboard-table__body-row");
+  assert.equal(rows[0].getAttribute("data-oep-bp-status"), "loaded");
+  assert.equal(rows[1].getAttribute("data-oep-bp-status"), "miss");
 
   // Cached miss does not trigger another fetch on refresh.
   syncBeatmapScoreboardBestPositions(root);
@@ -209,6 +221,12 @@ test("failed request enters backoff instead of retrying immediately on refresh",
   FakeIO.all.at(-1)?.showAll();
   await flush();
   assert.equal(count, 1, "error backoff prevents immediate retry");
+  assert.equal(
+    root
+      .querySelector(".beatmap-scoreboard-table__body-row")
+      .getAttribute("data-oep-bp-status"),
+    "error",
+  );
   disposeScoreboardBestPositions();
 });
 
@@ -300,26 +318,56 @@ test("ruleset change while a request is in flight skips painting the stale badge
   disposeScoreboardBestPositions();
 });
 
-test("HTTP 429 triggers a shared cooldown so queued users do not fire immediately", async () => {
-  let count = 0;
+test("HTTP 429 triggers a shared cooldown and auto-retries deferred rows after it ends", async () => {
+  const attempts = new Map();
   const { root } = setup(
     makeRow(901, 13001) + makeRow(902, 13002),
-    async () => {
-      count += 1;
-      return { ok: false, status: 429, json: async () => ({}) };
+    async (u) => {
+      const n = (attempts.get(u) || 0) + 1;
+      attempts.set(u, n);
+      // First hit returns 429 with a short Retry-After so the retry runs in-test.
+      if (n === 1) {
+        return {
+          ok: false,
+          status: 429,
+          headers: { get: (k) => (k === "Retry-After" ? "0.05" : null) },
+          json: async () => ({}),
+        };
+      }
+      const id = u === 901 ? 13001 : 13002;
+      return { ok: true, json: async () => [{ id }] };
     },
   );
 
   syncBeatmapScoreboardBestPositions(root);
   FakeIO.all.at(-1).showAll();
   await flush();
-  // Waiter 901 hits 429 synchronously inside the microtask; check subsequent refreshes stay quiet.
-  const firstCount = count;
-  assert.ok(firstCount >= 1);
 
+  const rows = root.querySelectorAll(".beatmap-scoreboard-table__body-row");
+  assert.equal(rows[0].getAttribute("data-oep-bp-status"), "cooldown");
+  assert.equal(rows[1].getAttribute("data-oep-bp-status"), "cooldown");
+
+  // Extra refresh during cooldown does not hammer the endpoint.
+  const duringCooldown = [...attempts.values()].reduce((a, b) => a + b, 0);
   syncBeatmapScoreboardBestPositions(root);
   FakeIO.all.at(-1)?.showAll();
   await flush();
-  assert.equal(count, firstCount, "429 cooldown blocks follow-up fetches");
+  assert.equal(
+    [...attempts.values()].reduce((a, b) => a + b, 0),
+    duringCooldown,
+    "429 cooldown blocks immediate retries",
+  );
+
+  // Wait past Retry-After: deferred rows retry automatically and recover.
+  await new Promise((r) => setTimeout(r, 100));
+  await flush();
+  assert.equal(rows[0].getAttribute("data-oep-bp-status"), "loaded");
+  assert.equal(rows[1].getAttribute("data-oep-bp-status"), "loaded");
+  assert.deepEqual(
+    [...root.querySelectorAll(".oep-scoreboard-best-position")].map(
+      (b) => b.textContent,
+    ),
+    ["BP #1", "BP #1"],
+  );
   disposeScoreboardBestPositions();
 });

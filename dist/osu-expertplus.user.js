@@ -2933,7 +2933,7 @@
     const requestFrame = deps.requestFrame ?? ((cb) => window.requestAnimationFrame(cb));
     const setTimer = deps.setTimer ?? ((cb, ms) => window.setTimeout(cb, ms));
     const clearTimer = deps.clearTimer ?? ((id) => window.clearTimeout(id));
-    const log6 = deps.log ?? createLogger("observe");
+    const log7 = deps.log ?? createLogger("observe");
     const loopRate = deps.loopRate ?? 10;
     const loopSeconds = deps.loopSeconds ?? 5;
     const subs = /* @__PURE__ */ new Set();
@@ -2990,7 +2990,7 @@
       sub.bucketCalls++;
       if (!sub.warned && sub.hotSeconds >= loopSeconds) {
         sub.warned = true;
-        log6.warn(
+        log7.warn(
           `possible observer loop: "${sub.opts.label ?? "unlabelled"}" ran ${loopRate}+ times/s for ${loopSeconds}s`
         );
       }
@@ -3005,7 +3005,7 @@
       try {
         sub.callback({ records, added: addedOf(sub, records) });
       } catch (err) {
-        log6.error(`subscriber "${sub.opts.label ?? "unlabelled"}" threw:`, err);
+        log7.error(`subscriber "${sub.opts.label ?? "unlabelled"}" threw:`, err);
       }
     }
     function dispatch(records) {
@@ -12263,11 +12263,15 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
   var SCOREBOARD_BEST_POSITION_ERROR_BACKOFF_MS = 60 * 1e3;
   var SCOREBOARD_BEST_POSITION_MAX_COOLDOWN_MS = 5 * 60 * 1e3;
   var BADGE_SCORE_ATTR = "data-oep-bp-score";
+  var ROW_STATUS_ATTR = "data-oep-bp-status";
   var SCORE_LINK_SEL = "a.beatmap-scoreboard-table__cell-content--score[href]";
+  var log4 = createLogger("scoreboard/best-position");
   var _bestPositionCache = /* @__PURE__ */ new Map();
   var _bestPositionWaiters = /* @__PURE__ */ new Map();
   var _bestPositionInFlight = /* @__PURE__ */ new Map();
   var _bestPositionCooldownUntil = 0;
+  var _bestPositionRetryQueue = /* @__PURE__ */ new Set();
+  var _bestPositionRetryTimer = 0;
   var _bestPositionIo = null;
   var _bestPositionObserved = /* @__PURE__ */ new Set();
   var _bestPositionAbort = null;
@@ -12327,6 +12331,11 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       )
     );
   }
+  function setRowStatus(row, status) {
+    if (row.getAttribute(ROW_STATUS_ATTR) !== status) {
+      row.setAttribute(ROW_STATUS_ATTR, status);
+    }
+  }
   function cooldownMsFromResponse(resp) {
     const retryAfter = Number(resp.headers?.get?.("Retry-After"));
     if (Number.isFinite(retryAfter) && retryAfter > 0) {
@@ -12336,6 +12345,44 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       );
     }
     return SCOREBOARD_BEST_POSITION_ERROR_BACKOFF_MS;
+  }
+  function scheduleCooldownRetry() {
+    if (_bestPositionRetryTimer) return;
+    const delayMs = Math.max(0, _bestPositionCooldownUntil - Date.now());
+    _bestPositionRetryTimer = window.setTimeout(flushCooldownRetries, delayMs);
+  }
+  function deferRowForRetry(row) {
+    _bestPositionRetryQueue.add(row);
+    setRowStatus(row, "cooldown");
+    scheduleCooldownRetry();
+  }
+  function flushCooldownRetries() {
+    _bestPositionRetryTimer = 0;
+    if (!settings().isEnabled(settingIds().SCOREBOARD_BEST_POSITION)) {
+      _bestPositionRetryQueue.clear();
+      return;
+    }
+    if (Date.now() < _bestPositionCooldownUntil) {
+      scheduleCooldownRetry();
+      return;
+    }
+    const rows = Array.from(_bestPositionRetryQueue);
+    _bestPositionRetryQueue.clear();
+    for (const row of rows) {
+      if (!row.isConnected || isScoreboardRowHidden(row)) continue;
+      requestBestPosition(row);
+    }
+  }
+  function markWaitersStatus(key, status) {
+    const waiters = _bestPositionWaiters.get(key) || [];
+    const currentMode = getBeatmapPageRuleset() || "osu";
+    for (const { row, userId, scoreId, mode } of waiters) {
+      if (mode !== currentMode || !row.isConnected || scoreboardRowUserId(row) !== userId || scoreboardRowScoreId(row) !== scoreId) {
+        continue;
+      }
+      if (status === "cooldown") deferRowForRetry(row);
+      else setRowStatus(row, status);
+    }
   }
   function notifyWaiters(key, positions) {
     const waiters = _bestPositionWaiters.get(key) || [];
@@ -12348,13 +12395,14 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       if (mode !== currentMode || !row.isConnected || !userLink.isConnected || scoreboardRowUserId(row) !== userId || scoreboardRowScoreId(row) !== scoreId) {
         continue;
       }
-      paintBestPositionBadge(userLink, scoreId, positions.get(scoreId) ?? null);
+      const pos = positions.get(scoreId) ?? null;
+      paintBestPositionBadge(userLink, scoreId, pos);
+      setRowStatus(row, pos != null ? "loaded" : "miss");
     }
   }
   function requestBestPosition(row) {
     if (!settings().isEnabled(settingIds().SCOREBOARD_BEST_POSITION)) return;
     if (isScoreboardRowHidden(row)) return;
-    if (Date.now() < _bestPositionCooldownUntil) return;
     const userLink = row.querySelector("a.js-usercard");
     if (!(userLink instanceof HTMLElement)) return;
     const userId = scoreboardRowUserId(row);
@@ -12366,12 +12414,16 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     const cached = getFreshCacheEntry(mode, userId);
     if (cached) {
       if (cached.positions) {
-        paintBestPositionBadge(
-          userLink,
-          scoreId,
-          cached.positions.get(scoreId) ?? null
-        );
+        const pos = cached.positions.get(scoreId) ?? null;
+        paintBestPositionBadge(userLink, scoreId, pos);
+        setRowStatus(row, pos != null ? "loaded" : "miss");
+      } else {
+        setRowStatus(row, "error");
       }
+      return;
+    }
+    if (Date.now() < _bestPositionCooldownUntil) {
+      deferRowForRetry(row);
       return;
     }
     let waiters = _bestPositionWaiters.get(key);
@@ -12382,6 +12434,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     if (!hasWaiter(waiters, row, userId, scoreId, mode)) {
       waiters.push({ row, userLink, userId, scoreId, mode });
     }
+    setRowStatus(row, "pending");
     if (_bestPositionInFlight.has(key)) return;
     const token = {};
     _bestPositionInFlight.set(key, token);
@@ -12395,8 +12448,17 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       );
       if (_bestPositionInFlight.get(key) !== token || signal?.aborted) return;
       if (resp.status === 429) {
-        _bestPositionCooldownUntil = Date.now() + cooldownMsFromResponse(resp);
-        throw new Error("best scores 429");
+        const delayMs = cooldownMsFromResponse(resp);
+        _bestPositionCooldownUntil = Math.max(
+          _bestPositionCooldownUntil,
+          Date.now() + delayMs
+        );
+        markWaitersStatus(key, "cooldown");
+        log4.warn(
+          `Rate limited (429) on ${key}; retrying ${_bestPositionRetryQueue.size} row(s) in ${Math.ceil(delayMs / 1e3)}s`
+        );
+        _bestPositionWaiters.delete(key);
+        return;
       }
       if (!resp.ok) throw new Error(`best scores ${resp.status}`);
       const body = await resp.json();
@@ -12416,6 +12478,8 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
           ts: Date.now(),
           error: true
         });
+        markWaitersStatus(key, "error");
+        log4.debug(`Lookup failed for ${key}:`, err);
       }
       _bestPositionWaiters.delete(key);
     }).finally(() => {
@@ -12451,10 +12515,14 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
         _bestPositionObserved.delete(row);
       }
     }
+    for (const row of _bestPositionRetryQueue) {
+      if (!row.isConnected) _bestPositionRetryQueue.delete(row);
+    }
     if (!settings().isEnabled(settingIds().SCOREBOARD_BEST_POSITION)) {
       disposeScoreboardBestPositions();
       for (const row of rows) {
         row.querySelector(`.${SCOREBOARD_BEST_POSITION_BADGE_CLASS}`)?.remove();
+        row.removeAttribute(ROW_STATUS_ATTR);
       }
       return;
     }
@@ -12472,23 +12540,29 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       const stale = bestPositionBadgeOf(userLink);
       if (!scoreId) {
         stale?.remove();
+        row.removeAttribute(ROW_STATUS_ATTR);
         continue;
       }
       if (stale && stale.getAttribute(BADGE_SCORE_ATTR) !== scoreId) {
         stale.remove();
+        row.removeAttribute(ROW_STATUS_ATTR);
       }
       const cached = getFreshCacheEntry(mode, userId);
       if (cached) {
         if (cached.positions) {
-          paintBestPositionBadge(
-            userLink,
-            scoreId,
-            cached.positions.get(scoreId) ?? null
-          );
+          const pos = cached.positions.get(scoreId) ?? null;
+          paintBestPositionBadge(userLink, scoreId, pos);
+          setRowStatus(row, pos != null ? "loaded" : "miss");
+        } else {
+          setRowStatus(row, "error");
         }
         continue;
       }
-      if (Date.now() < _bestPositionCooldownUntil || hasWaiter(
+      if (Date.now() < _bestPositionCooldownUntil) {
+        deferRowForRetry(row);
+        continue;
+      }
+      if (hasWaiter(
         _bestPositionWaiters.get(bestPositionCacheKey(mode, userId)),
         row,
         userId,
@@ -12507,6 +12581,9 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     _bestPositionIo?.disconnect();
     _bestPositionIo = null;
     _bestPositionObserved.clear();
+    window.clearTimeout(_bestPositionRetryTimer);
+    _bestPositionRetryTimer = 0;
+    _bestPositionRetryQueue.clear();
     _bestPositionAbort?.abort();
     _bestPositionAbort = null;
     _bestPositionWaiters.clear();
@@ -14710,7 +14787,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
   }
 
   // src/features/scoreboard/mod-filter/wildcard.js
-  var log4 = createLogger("scoreboard/wildcard");
+  var log5 = createLogger("scoreboard/wildcard");
   var EMPTY_NOTICE = "No scores with these mods.";
   var FAILED_NOTICE = "Could not load the scores for these mods. Try again later.";
   function clearWildcardLoadingOverlays() {
@@ -14852,7 +14929,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     if (signal.aborted) return [];
     if (failures.length === modCombos.length) throw failures[0];
     if (failures.length) {
-      log4.warn(
+      log5.warn(
         `${failures.length} of ${modCombos.length} mod combinations failed:`,
         failures[0]
       );
@@ -14938,7 +15015,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       }).catch((err) => {
         removeLoadingOverlay();
         if (signal.aborted || getWildcardBeatmapKey() !== fetchKey) return;
-        log4.warn("wildcard leaderboard fetch failed:", err);
+        log5.warn("wildcard leaderboard fetch failed:", err);
         showMergedNotice(scoreboardRoot, "wildcard", FAILED_NOTICE);
       });
     }, 1e3);
@@ -16761,7 +16838,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
   OsuExpertPlus.pages.beatmapDetail = { name: "BeatmapDetail", init };
 
   // src/features/discussion/landing-redirect.js
-  var log5 = createLogger("discussion/landing");
+  var log6 = createLogger("discussion/landing");
   function isBareDiscussionPath(path, beatmapsetId) {
     const base = discussionPath(beatmapsetId);
     return path === base || path === `${base}/`;
@@ -16791,7 +16868,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
         );
         return;
       } catch (err) {
-        log5.warn("Turbo.visit failed, reloading instead:", err);
+        log6.warn("Turbo.visit failed, reloading instead:", err);
       }
     }
     location.replace(url);

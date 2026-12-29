@@ -4,6 +4,7 @@
  * low-priority limiter queue in `OsuExpertPlus.api`.
  */
 
+import { createLogger } from "../../core/log.js";
 import { el, settingIds, settings } from "../legacy.js";
 import {
   getBeatmapPageRuleset,
@@ -23,7 +24,10 @@ const SCOREBOARD_BEST_POSITION_CACHE_TTL_MS = 10 * 60 * 1000;
 const SCOREBOARD_BEST_POSITION_ERROR_BACKOFF_MS = 60 * 1000;
 const SCOREBOARD_BEST_POSITION_MAX_COOLDOWN_MS = 5 * 60 * 1000;
 const BADGE_SCORE_ATTR = "data-oep-bp-score";
+const ROW_STATUS_ATTR = "data-oep-bp-status";
 const SCORE_LINK_SEL = "a.beatmap-scoreboard-table__cell-content--score[href]";
+
+const log = createLogger("scoreboard/best-position");
 
 /**
  * @typedef {{ positions: Map<string, number>|null, ts: number, error?: boolean }} BestPositionCacheEntry
@@ -40,6 +44,11 @@ const _bestPositionInFlight = new Map();
 
 /** Module-level cooldown after a 429 so queued rows don't keep hitting it. */
 let _bestPositionCooldownUntil = 0;
+
+/** @type {Set<HTMLElement>}  Rows deferred during a 429 cooldown, retried when it ends. */
+const _bestPositionRetryQueue = new Set();
+
+let _bestPositionRetryTimer = 0;
 
 /** @type {IntersectionObserver|null} */
 let _bestPositionIo = null;
@@ -148,6 +157,16 @@ function hasWaiter(waiters, row, userId, scoreId, mode) {
   );
 }
 
+/**
+ * @param {HTMLElement} row
+ * @param {"pending"|"loaded"|"miss"|"cooldown"|"error"} status
+ */
+function setRowStatus(row, status) {
+  if (row.getAttribute(ROW_STATUS_ATTR) !== status) {
+    row.setAttribute(ROW_STATUS_ATTR, status);
+  }
+}
+
 /** @param {Response} resp */
 function cooldownMsFromResponse(resp) {
   const retryAfter = Number(resp.headers?.get?.("Retry-After"));
@@ -158,6 +177,58 @@ function cooldownMsFromResponse(resp) {
     );
   }
   return SCOREBOARD_BEST_POSITION_ERROR_BACKOFF_MS;
+}
+
+function scheduleCooldownRetry() {
+  if (_bestPositionRetryTimer) return;
+  const delayMs = Math.max(0, _bestPositionCooldownUntil - Date.now());
+  _bestPositionRetryTimer = window.setTimeout(flushCooldownRetries, delayMs);
+}
+
+/** @param {HTMLElement} row */
+function deferRowForRetry(row) {
+  _bestPositionRetryQueue.add(row);
+  setRowStatus(row, "cooldown");
+  scheduleCooldownRetry();
+}
+
+function flushCooldownRetries() {
+  _bestPositionRetryTimer = 0;
+  if (!settings().isEnabled(settingIds().SCOREBOARD_BEST_POSITION)) {
+    _bestPositionRetryQueue.clear();
+    return;
+  }
+  if (Date.now() < _bestPositionCooldownUntil) {
+    scheduleCooldownRetry();
+    return;
+  }
+  const rows = Array.from(_bestPositionRetryQueue);
+  _bestPositionRetryQueue.clear();
+  for (const row of rows) {
+    if (!row.isConnected || isScoreboardRowHidden(row)) continue;
+    requestBestPosition(row);
+  }
+}
+
+/**
+ * @param {string} key
+ * @param {"error"|"cooldown"} status
+ */
+function markWaitersStatus(key, status) {
+  const waiters = _bestPositionWaiters.get(key) || [];
+  const currentMode = getBeatmapPageRuleset() || "osu";
+  for (const { row, userId, scoreId, mode } of waiters) {
+    if (
+      mode !== currentMode ||
+      !row.isConnected ||
+      scoreboardRowUserId(row) !== userId ||
+      scoreboardRowScoreId(row) !== scoreId
+    ) {
+      continue;
+    }
+    if (status === "cooldown") deferRowForRetry(row);
+    else setRowStatus(row, status);
+  }
 }
 
 /** @param {string} key */
@@ -181,7 +252,9 @@ function notifyWaiters(key, positions) {
     ) {
       continue;
     }
-    paintBestPositionBadge(userLink, scoreId, positions.get(scoreId) ?? null);
+    const pos = positions.get(scoreId) ?? null;
+    paintBestPositionBadge(userLink, scoreId, pos);
+    setRowStatus(row, pos != null ? "loaded" : "miss");
   }
 }
 
@@ -193,7 +266,6 @@ function notifyWaiters(key, positions) {
 function requestBestPosition(row) {
   if (!settings().isEnabled(settingIds().SCOREBOARD_BEST_POSITION)) return;
   if (isScoreboardRowHidden(row)) return;
-  if (Date.now() < _bestPositionCooldownUntil) return;
   const userLink = row.querySelector("a.js-usercard");
   if (!(userLink instanceof HTMLElement)) return;
   const userId = scoreboardRowUserId(row);
@@ -206,12 +278,17 @@ function requestBestPosition(row) {
   const cached = getFreshCacheEntry(mode, userId);
   if (cached) {
     if (cached.positions) {
-      paintBestPositionBadge(
-        userLink,
-        scoreId,
-        cached.positions.get(scoreId) ?? null,
-      );
+      const pos = cached.positions.get(scoreId) ?? null;
+      paintBestPositionBadge(userLink, scoreId, pos);
+      setRowStatus(row, pos != null ? "loaded" : "miss");
+    } else {
+      setRowStatus(row, "error");
     }
+    return;
+  }
+
+  if (Date.now() < _bestPositionCooldownUntil) {
+    deferRowForRetry(row);
     return;
   }
 
@@ -223,6 +300,7 @@ function requestBestPosition(row) {
   if (!hasWaiter(waiters, row, userId, scoreId, mode)) {
     waiters.push({ row, userLink, userId, scoreId, mode });
   }
+  setRowStatus(row, "pending");
   if (_bestPositionInFlight.has(key)) return;
   const token = {};
   _bestPositionInFlight.set(key, token);
@@ -238,8 +316,17 @@ function requestBestPosition(row) {
       );
       if (_bestPositionInFlight.get(key) !== token || signal?.aborted) return;
       if (resp.status === 429) {
-        _bestPositionCooldownUntil = Date.now() + cooldownMsFromResponse(resp);
-        throw new Error("best scores 429");
+        const delayMs = cooldownMsFromResponse(resp);
+        _bestPositionCooldownUntil = Math.max(
+          _bestPositionCooldownUntil,
+          Date.now() + delayMs,
+        );
+        markWaitersStatus(key, "cooldown");
+        log.warn(
+          `Rate limited (429) on ${key}; retrying ${_bestPositionRetryQueue.size} row(s) in ${Math.ceil(delayMs / 1000)}s`,
+        );
+        _bestPositionWaiters.delete(key);
+        return;
       }
       if (!resp.ok) throw new Error(`best scores ${resp.status}`);
       const body = await resp.json();
@@ -265,6 +352,8 @@ function requestBestPosition(row) {
           ts: Date.now(),
           error: true,
         });
+        markWaitersStatus(key, "error");
+        log.debug(`Lookup failed for ${key}:`, err);
       }
       _bestPositionWaiters.delete(key);
     })
@@ -311,10 +400,15 @@ export function syncBeatmapScoreboardBestPositions(scoreboardRoot) {
     }
   }
 
+  for (const row of _bestPositionRetryQueue) {
+    if (!row.isConnected) _bestPositionRetryQueue.delete(row);
+  }
+
   if (!settings().isEnabled(settingIds().SCOREBOARD_BEST_POSITION)) {
     disposeScoreboardBestPositions();
     for (const row of rows) {
       row.querySelector(`.${SCOREBOARD_BEST_POSITION_BADGE_CLASS}`)?.remove();
+      row.removeAttribute(ROW_STATUS_ATTR);
     }
     return;
   }
@@ -334,25 +428,30 @@ export function syncBeatmapScoreboardBestPositions(scoreboardRoot) {
     const stale = bestPositionBadgeOf(userLink);
     if (!scoreId) {
       stale?.remove();
+      row.removeAttribute(ROW_STATUS_ATTR);
       continue;
     }
     if (stale && stale.getAttribute(BADGE_SCORE_ATTR) !== scoreId) {
       stale.remove();
+      row.removeAttribute(ROW_STATUS_ATTR);
     }
 
     const cached = getFreshCacheEntry(mode, userId);
     if (cached) {
       if (cached.positions) {
-        paintBestPositionBadge(
-          userLink,
-          scoreId,
-          cached.positions.get(scoreId) ?? null,
-        );
+        const pos = cached.positions.get(scoreId) ?? null;
+        paintBestPositionBadge(userLink, scoreId, pos);
+        setRowStatus(row, pos != null ? "loaded" : "miss");
+      } else {
+        setRowStatus(row, "error");
       }
       continue;
     }
+    if (Date.now() < _bestPositionCooldownUntil) {
+      deferRowForRetry(row);
+      continue;
+    }
     if (
-      Date.now() < _bestPositionCooldownUntil ||
       hasWaiter(
         _bestPositionWaiters.get(bestPositionCacheKey(mode, userId)),
         row,
@@ -379,6 +478,9 @@ export function disposeScoreboardBestPositions() {
   _bestPositionIo?.disconnect();
   _bestPositionIo = null;
   _bestPositionObserved.clear();
+  window.clearTimeout(_bestPositionRetryTimer);
+  _bestPositionRetryTimer = 0;
+  _bestPositionRetryQueue.clear();
   _bestPositionAbort?.abort();
   _bestPositionAbort = null;
   _bestPositionWaiters.clear();
