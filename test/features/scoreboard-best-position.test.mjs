@@ -59,6 +59,8 @@ function setup(rowsHtml, fetchUserScoresPage, { enabled = true } = {}) {
     "window",
     "document",
     "location",
+    "Element",
+    "Node",
     "HTMLElement",
     "HTMLAnchorElement",
     "OsuExpertPlus",
@@ -338,13 +340,14 @@ test("ruleset change while a request is in flight skips painting the stale badge
   disposeScoreboardBestPositions();
 });
 
-test("different score on the same beatmap in top 100 shows BP ≠#N with hover details", async () => {
-  const { root } = setup(makeRow(850, 14001), async () => ({
+test("different score on the same beatmap in top 100 shows BP ≠#N with compact hover card", async () => {
+  const { window, root } = setup(makeRow(850, 14001), async () => ({
     ok: true,
     json: async () => [
       { id: 1 },
       {
         id: 14002,
+        ruleset_id: 0,
         beatmap: { id: 2 },
         accuracy: 0.9912,
         rank: "S",
@@ -355,6 +358,7 @@ test("different score on the same beatmap in top 100 shows BP ≠#N with hover d
         pp: 612.345,
         max_combo: 1234,
         total_score: 1023456,
+        statistics: { great: 500, ok: 5, meh: 1, miss: 0 },
         ended_at: "2026-12-10T12:00:00Z",
       },
     ],
@@ -372,16 +376,50 @@ test("different score on the same beatmap in top 100 shows BP ≠#N with hover d
     badge?.classList.contains("oep-scoreboard-best-position--other"),
     true,
   );
-  const title = badge?.getAttribute("title") || "";
-  assert.match(title, /Different score on this map is BP #2/);
-  assert.match(title, /99\.12%/);
-  assert.match(title, /\bS\b/);
-  assert.match(title, /\+DT\(1\.35×\)HD/);
-  assert.match(title, /612\.35pp/);
-  assert.match(title, /1,234x/);
-  assert.match(title, /Score: 1,023,456/);
-  assert.match(title, /2026-12-10/);
+  assert.equal(
+    badge?.hasAttribute("title"),
+    false,
+    "native title tooltip omitted when styled hover card is used",
+  );
+
+  // Hovering the badge opens the compact popover with formatted score details.
+  badge.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
+  const popover = window.document.querySelector(".oep-bp-popover");
+  assert.ok(popover, "popover is mounted");
+  assert.equal(popover.classList.contains("oep-bp-popover--visible"), true);
+  assert.equal(
+    popover.querySelector(".oep-bp-popover__link")?.getAttribute("href"),
+    "https://osu.ppy.sh/scores/14002",
+  );
+  const text = popover.textContent || "";
+  assert.match(text, /BP #2/);
+  assert.match(text, /99\.12%/);
+  assert.equal(
+    popover.querySelector(".oep-bp-popover__grade")?.textContent,
+    "S",
+  );
+  assert.match(text, /612\.35pp/);
+  assert.match(text, /1,234x/);
+  assert.match(text, /DT 1\.35×/);
+  assert.match(text, /HD/);
+  assert.match(text, /1,023,456/);
+  assert.match(text, /2026-12-10/);
+  assert.equal(
+    popover.querySelector(".oep-score-stats__val--300")?.textContent,
+    "500",
+  );
+  assert.equal(
+    popover.querySelector(".oep-score-stats__val--100")?.textContent,
+    "5",
+  );
+  assert.equal(
+    popover.querySelector(".oep-score-stats__val--miss")?.textContent,
+    "0",
+  );
+
+  // Disposing cleans up the popover element.
   disposeScoreboardBestPositions();
+  assert.equal(window.document.querySelector(".oep-bp-popover"), null);
 });
 
 test("HTTP 429 triggers a shared cooldown and auto-retries deferred rows after it ends", async () => {

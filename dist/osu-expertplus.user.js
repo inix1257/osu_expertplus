@@ -12265,8 +12265,16 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
   var BADGE_SCORE_ATTR = "data-oep-bp-score";
   var ROW_STATUS_ATTR = "data-oep-bp-status";
   var SCORE_LINK_SEL = "a.beatmap-scoreboard-table__cell-content--score[href]";
+  var POPOVER_CLASS = "oep-bp-popover";
+  var POPOVER_VISIBLE_CLASS = "oep-bp-popover--visible";
+  var POPOVER_HIDE_DELAY_MS = 100;
   var log4 = createLogger("scoreboard/best-position");
   var _bestPositionCache = /* @__PURE__ */ new Map();
+  var _badgeOtherBpData = /* @__PURE__ */ new WeakMap();
+  var _bpPopover = null;
+  var _bpPopoverAnchor = null;
+  var _bpPopoverHideTimer = 0;
+  var _bpPopoverEventsBound = false;
   var _bestPositionWaiters = /* @__PURE__ */ new Map();
   var _bestPositionInFlight = /* @__PURE__ */ new Map();
   var _bestPositionCooldownUntil = 0;
@@ -12321,39 +12329,183 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
       title: "Failed to load best performance position"
     }
   });
-  function formatOtherBpTooltip(score, position) {
-    const lines = [`Different score on this map is BP #${position}`];
-    const stats = [];
-    if (score?.accuracy != null) {
-      const acc = formatAccuracy(score.accuracy, ACCURACY_FORMAT.scoreboard);
-      if (acc) stats.push(acc);
-    }
-    if (score?.rank != null) {
-      stats.push(scoreGrade(score));
-    }
-    if (Array.isArray(score?.mods)) {
-      const modText = sortModsForDisplay(score.mods).map((m) => {
-        const ac = modAcronym(m);
-        if (!ac) return "";
-        const rate = modRateLabel(m, RATE_DISPLAY.scoreboard);
-        return rate ? `${ac}(${rate})` : ac;
-      }).filter(Boolean).join("");
-      stats.push(modText ? `+${modText}` : "NM");
-    }
+  function buildOtherBpEntry(score, position) {
     const pp = score?.pp != null ? Number(score.pp) : NaN;
-    if (Number.isFinite(pp)) stats.push(`${pp.toFixed(2)}pp`);
     const combo = score?.max_combo != null ? Number(score.max_combo) : NaN;
-    if (Number.isFinite(combo) && combo > 0) stats.push(formatCombo(combo));
-    if (stats.length) lines.push(stats.join(" · "));
-    const extra = [];
     const total = Number(score?.total_score ?? score?.score);
-    if (Number.isFinite(total) && total > 0) {
-      extra.push(`Score: ${total.toLocaleString("en-US")}`);
-    }
     const dateRaw = String(score?.ended_at || score?.created_at || "");
-    if (/^\d{4}-\d{2}-\d{2}/.test(dateRaw)) extra.push(dateRaw.slice(0, 10));
-    if (extra.length) lines.push(extra.join(" · "));
-    return lines.join("\n");
+    const mods = Array.isArray(score?.mods) ? sortModsForDisplay(score.mods).map((m) => {
+      const acronym = modAcronym(m);
+      if (!acronym) return null;
+      return { acronym, rate: modRateLabel(m, RATE_DISPLAY.scoreboard) };
+    }).filter(Boolean) : [];
+    const stats = score?.statistics && typeof score.statistics === "object" ? statsCells(score, { classes: "scoreboard", legacyOsuGreat: "300" }).map(
+      ({ value, className }) => ({ value, className })
+    ) : [];
+    return {
+      position,
+      scoreId: score?.id != null ? String(score.id) : null,
+      grade: score?.rank != null ? scoreGrade(score, { sanitize: true }) : "",
+      pp: Number.isFinite(pp) ? pp : null,
+      accuracy: score?.accuracy != null ? formatAccuracy(score.accuracy, ACCURACY_FORMAT.scoreboard) : "",
+      combo: Number.isFinite(combo) && combo > 0 ? formatCombo(combo) : "",
+      mods,
+      stats,
+      totalScore: Number.isFinite(total) && total > 0 ? total.toLocaleString("en-US") : "",
+      date: /^\d{4}-\d{2}-\d{2}/.test(dateRaw) ? dateRaw.slice(0, 10) : ""
+    };
+  }
+  function clearPopoverHideTimer() {
+    if (_bpPopoverHideTimer) window.clearTimeout(_bpPopoverHideTimer);
+    _bpPopoverHideTimer = 0;
+  }
+  function hideBpPopover() {
+    clearPopoverHideTimer();
+    _bpPopoverAnchor = null;
+    if (_bpPopover) {
+      _bpPopover.classList.remove(POPOVER_VISIBLE_CLASS);
+      _bpPopover.setAttribute("aria-hidden", "true");
+    }
+  }
+  function positionBpPopover(popover, anchor) {
+    const r = anchor.getBoundingClientRect();
+    const margin = 8;
+    popover.style.left = "0px";
+    popover.style.top = "0px";
+    const pw = popover.offsetWidth;
+    const ph = popover.offsetHeight;
+    let left = r.right + margin;
+    if (left + pw > window.innerWidth - margin) {
+      left = Math.max(margin, r.left - pw - margin);
+    }
+    let top = r.top + r.height / 2 - ph / 2;
+    top = Math.min(Math.max(margin, top), window.innerHeight - ph - margin);
+    popover.style.left = `${left}px`;
+    popover.style.top = `${top}px`;
+  }
+  function ensureBpPopover() {
+    if (!_bpPopover || !_bpPopover.isConnected) {
+      _bpPopover = el("div", {
+        class: POPOVER_CLASS,
+        role: "tooltip",
+        "aria-hidden": "true"
+      });
+      document.body.appendChild(_bpPopover);
+    }
+    return _bpPopover;
+  }
+  function showBpPopover(badge, data) {
+    clearPopoverHideTimer();
+    const popover = ensureBpPopover();
+    popover.textContent = "";
+    const head = el(
+      "div",
+      { class: `${POPOVER_CLASS}__head` },
+      el("span", { class: `${POPOVER_CLASS}__label` }, `BP #${data.position}`),
+      el("span", { class: `${POPOVER_CLASS}__sub` }, "Other score on this map")
+    );
+    if (data.scoreId) {
+      head.appendChild(
+        el(
+          "a",
+          {
+            class: `${POPOVER_CLASS}__link`,
+            href: `https://osu.ppy.sh/scores/${data.scoreId}`,
+            target: "_blank",
+            rel: "noopener noreferrer"
+          },
+          "View ↗"
+        )
+      );
+    }
+    popover.appendChild(head);
+    const main = el("div", { class: `${POPOVER_CLASS}__main` });
+    if (data.grade) {
+      main.appendChild(
+        el("span", { class: `${POPOVER_CLASS}__grade` }, data.grade)
+      );
+    }
+    if (data.pp != null) {
+      main.appendChild(
+        el("span", { class: `${POPOVER_CLASS}__pp` }, `${data.pp.toFixed(2)}pp`)
+      );
+    }
+    if (data.accuracy) main.appendChild(el("span", {}, data.accuracy));
+    if (data.combo) main.appendChild(el("span", {}, data.combo));
+    const modsWrap = el("span", { class: `${POPOVER_CLASS}__mods` });
+    if (data.mods.length) {
+      for (const m of data.mods) {
+        modsWrap.appendChild(
+          el(
+            "span",
+            { class: `${POPOVER_CLASS}__mod` },
+            m.rate ? `${m.acronym} ${m.rate}` : m.acronym
+          )
+        );
+      }
+    } else {
+      modsWrap.appendChild(el("span", { class: `${POPOVER_CLASS}__mod` }, "NM"));
+    }
+    main.appendChild(modsWrap);
+    popover.appendChild(main);
+    const meta = el("div", { class: `${POPOVER_CLASS}__meta` });
+    if (data.stats.length) {
+      const statsWrap = el("span", { class: `${POPOVER_CLASS}__stats` });
+      for (const s of data.stats) {
+        statsWrap.appendChild(
+          el("span", { class: s.className }, String(s.value))
+        );
+      }
+      meta.appendChild(statsWrap);
+    }
+    const footParts = [data.totalScore, data.date].filter(Boolean);
+    if (footParts.length) {
+      meta.appendChild(
+        el("span", { class: `${POPOVER_CLASS}__foot` }, footParts.join(" · "))
+      );
+    }
+    if (meta.childNodes.length) popover.appendChild(meta);
+    _bpPopoverAnchor = badge;
+    popover.classList.add(POPOVER_VISIBLE_CLASS);
+    popover.setAttribute("aria-hidden", "false");
+    positionBpPopover(popover, badge);
+  }
+  function scheduleHideBpPopover() {
+    clearPopoverHideTimer();
+    _bpPopoverHideTimer = window.setTimeout(hideBpPopover, POPOVER_HIDE_DELAY_MS);
+  }
+  function onBpPointerOver(e) {
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target) return;
+    if (_bpPopover && _bpPopover.contains(target)) {
+      clearPopoverHideTimer();
+      return;
+    }
+    const badge = target.closest(
+      `.${SCOREBOARD_BEST_POSITION_BADGE_CLASS}--other`
+    );
+    if (!(badge instanceof HTMLElement)) return;
+    const data = _badgeOtherBpData.get(badge);
+    if (data) showBpPopover(badge, data);
+  }
+  function onBpPointerOut(e) {
+    const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+    if (related && (_bpPopover && _bpPopover.contains(related) || _bpPopoverAnchor && _bpPopoverAnchor.contains(related))) {
+      return;
+    }
+    if (_bpPopoverAnchor) scheduleHideBpPopover();
+  }
+  function bindBpPopoverEvents() {
+    if (_bpPopoverEventsBound) return;
+    _bpPopoverEventsBound = true;
+    document.addEventListener("mouseover", onBpPointerOver);
+    document.addEventListener("mouseout", onBpPointerOut);
+  }
+  function unbindBpPopoverEvents() {
+    if (!_bpPopoverEventsBound) return;
+    _bpPopoverEventsBound = false;
+    document.removeEventListener("mouseover", onBpPointerOver);
+    document.removeEventListener("mouseout", onBpPointerOut);
   }
   function resolveCachedScoreState(entry, scoreId, beatmapId) {
     const exact = entry.positions?.get(scoreId);
@@ -12364,32 +12516,41 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
         return {
           status: "other",
           position: other.position,
-          title: other.tooltip
+          other
         };
       }
     }
     return { status: "miss" };
   }
-  function applyRowState(row, userLink, scoreId, status, position = null, titleOverride = "") {
+  function applyRowState(row, userLink, scoreId, status, position = null, other = null) {
     if (row.getAttribute(ROW_STATUS_ATTR) !== status) {
       row.setAttribute(ROW_STATUS_ATTR, status);
     }
     if (!(userLink instanceof HTMLElement)) return;
     const meta = BADGE_STATE_META[status];
     const text = status === "loaded" ? `BP #${position}` : status === "other" ? `BP ≠#${position}` : meta.text;
-    const title = titleOverride || meta.title;
     let badge = bestPositionBadgeOf(userLink);
     if (!(badge instanceof HTMLElement)) {
-      badge = el("span", {
-        class: meta.className,
-        title
-      });
+      badge = el("span", { class: meta.className });
       const anchor = rankBadgeOf2(userLink) || userLink;
       anchor.insertAdjacentElement("afterend", badge);
+    } else if (badge.className !== meta.className) {
+      badge.className = meta.className;
+    }
+    if (status === "other" && other) {
+      badge.removeAttribute("title");
+      badge.setAttribute(
+        "aria-label",
+        `Different score on this map is BP #${position}`
+      );
+      _badgeOtherBpData.set(badge, other);
+      bindBpPopoverEvents();
     } else {
-      if (badge.className !== meta.className) badge.className = meta.className;
-      if (badge.getAttribute("title") !== title) {
-        badge.setAttribute("title", title);
+      badge.removeAttribute("aria-label");
+      _badgeOtherBpData.delete(badge);
+      if (_bpPopoverAnchor === badge) hideBpPopover();
+      if (badge.getAttribute("title") !== meta.title) {
+        badge.setAttribute("title", meta.title);
       }
     }
     badge.setAttribute(BADGE_SCORE_ATTR, scoreId);
@@ -12489,7 +12650,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
         scoreId,
         resolved.status,
         resolved.position ?? null,
-        resolved.title || ""
+        resolved.other ?? null
       );
     }
   }
@@ -12515,7 +12676,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
           scoreId,
           resolved.status,
           resolved.position ?? null,
-          resolved.title || ""
+          resolved.other ?? null
         );
       } else {
         applyRowState(row, userLink, scoreId, "error");
@@ -12574,10 +12735,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
         }
         const bmId = score?.beatmap?.id ?? score?.beatmap_id;
         if (bmId != null && !byBeatmap.has(String(bmId))) {
-          byBeatmap.set(String(bmId), {
-            position,
-            tooltip: formatOtherBpTooltip(score, position)
-          });
+          byBeatmap.set(String(bmId), buildOtherBpEntry(score, position));
         }
       });
       const entry = { positions, byBeatmap, ts: Date.now() };
@@ -12672,7 +12830,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
             scoreId,
             resolved.status,
             resolved.position ?? null,
-            resolved.title || ""
+            resolved.other ?? null
           );
         } else {
           applyRowState(row, userLink, scoreId, "error");
@@ -12706,6 +12864,10 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     window.clearTimeout(_bestPositionRetryTimer);
     _bestPositionRetryTimer = 0;
     _bestPositionRetryQueue.clear();
+    hideBpPopover();
+    unbindBpPopoverEvents();
+    _bpPopover?.remove();
+    _bpPopover = null;
     _bestPositionAbort?.abort();
     _bestPositionAbort = null;
     _bestPositionWaiters.clear();
@@ -16334,6 +16496,144 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
     .oep-scoreboard-best-position--pending {
       animation: none;
     }
+  }
+  /* Compact hover card for overwritten BP scores (matches fav-popover styling). */
+  .oep-scoreboard-best-position--other {
+    cursor: pointer;
+  }
+  .oep-bp-popover {
+    position: fixed;
+    z-index: 20050;
+    box-sizing: border-box;
+    width: min(92vw, 17.5rem);
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: hsl(var(--hsl-b2, 333 18% 12%) / 0.88);
+    border: 1px solid hsl(var(--hsl-b4, 333 18% 22%) / 0.65);
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: hsl(var(--hsl-l1, 0 0% 92%));
+    font-size: 11px;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity 0.11s ease,
+      visibility 0.11s ease;
+  }
+  .oep-bp-popover.oep-bp-popover--visible {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .oep-bp-popover__head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .oep-bp-popover__label {
+    font-weight: 700;
+    font-size: 10px;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: #c4b5fd;
+  }
+  .oep-bp-popover__sub {
+    color: hsl(var(--hsl-l2, 0 0% 72%));
+    font-size: 10px;
+    margin-right: auto;
+  }
+  .oep-bp-popover__link {
+    color: hsl(var(--hsl-c1, 333 100% 75%));
+    font-size: 10px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .oep-bp-popover__link:hover {
+    text-decoration: underline;
+  }
+  .oep-bp-popover__main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+  .oep-bp-popover__grade {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.9em;
+    padding: 0.05em 0.35em;
+    border-radius: 4px;
+    font-weight: 800;
+    font-size: 11px;
+    background: hsla(0, 0%, 100%, 0.1);
+    color: hsl(var(--hsl-l1, 0 0% 95%));
+  }
+  .oep-bp-popover__pp {
+    font-weight: 700;
+    font-size: 12px;
+    color: #c4b5fd;
+  }
+  .oep-bp-popover__mods {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: auto;
+  }
+  .oep-bp-popover__mod {
+    padding: 0.05em 0.35em;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    background: hsla(0, 0%, 100%, 0.09);
+    color: hsl(var(--hsl-l1, 0 0% 90%));
+  }
+  .oep-bp-popover__meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: hsl(var(--hsl-l2, 0 0% 72%));
+    font-size: 10px;
+  }
+  .oep-bp-popover__stats {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--300 {
+    color: #78dcff;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--100 {
+    color: #84e03a;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--50 {
+    color: #e0b03a;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--miss {
+    color: #e05c5c;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--ctb-l {
+    color: #5eead4;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--ctb-drp {
+    color: #93c5fd;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--mania-perfect {
+    color: #ffd966;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--mania-good {
+    color: #7dd87a;
+  }
+  .oep-bp-popover__foot {
+    white-space: nowrap;
   }
   /* Prevent overflow when the mod extender tab sits next to the icon. */
   .beatmapset-scoreboard .beatmap-scoreboard-table__mods .beatmap-scoreboard-mod {

@@ -16,6 +16,7 @@ import {
   formatAccuracy,
   formatCombo,
   scoreGrade,
+  statsCells,
 } from "../../osu/score.js";
 import { el, settingIds, settings } from "../legacy.js";
 import {
@@ -39,11 +40,25 @@ const SCOREBOARD_BEST_POSITION_MAX_COOLDOWN_MS = 5 * 60 * 1000;
 const BADGE_SCORE_ATTR = "data-oep-bp-score";
 const ROW_STATUS_ATTR = "data-oep-bp-status";
 const SCORE_LINK_SEL = "a.beatmap-scoreboard-table__cell-content--score[href]";
+const POPOVER_CLASS = "oep-bp-popover";
+const POPOVER_VISIBLE_CLASS = "oep-bp-popover--visible";
+const POPOVER_HIDE_DELAY_MS = 100;
 
 const log = createLogger("scoreboard/best-position");
 
 /**
- * @typedef {{ position: number, tooltip: string }} OtherBpEntry
+ * @typedef {{
+ *   position: number,
+ *   scoreId: string|null,
+ *   grade: string,
+ *   pp: number|null,
+ *   accuracy: string,
+ *   combo: string,
+ *   mods: { acronym: string, rate: string }[],
+ *   stats: { value: number, className: string }[],
+ *   totalScore: string,
+ *   date: string,
+ * }} OtherBpEntry
  * @typedef {{
  *   positions: Map<string, number>|null,
  *   byBeatmap: Map<string, OtherBpEntry>|null,
@@ -53,6 +68,16 @@ const log = createLogger("scoreboard/best-position");
  * @type {Map<string, BestPositionCacheEntry>}
  */
 const _bestPositionCache = new Map();
+
+/** @type {WeakMap<HTMLElement, OtherBpEntry>}  Badge -> alternate BP score card data. */
+const _badgeOtherBpData = new WeakMap();
+
+/** @type {HTMLElement|null} */
+let _bpPopover = null;
+/** @type {HTMLElement|null} */
+let _bpPopoverAnchor = null;
+let _bpPopoverHideTimer = 0;
+let _bpPopoverEventsBound = false;
 
 /** @typedef {{ row: HTMLElement, userLink: HTMLElement, userId: number, scoreId: string, mode: string, beatmapId: string|null }} BestPositionWaiter */
 /** @type {Map<string, BestPositionWaiter[]>} */
@@ -140,57 +165,229 @@ const BADGE_STATE_META = Object.freeze({
 });
 
 /**
- * Formats a compact multi-line tooltip describing the BP score that sits on
- * the same beatmap when the leaderboard row shows a different play.
+ * Extract compact score details for the hover card without retaining raw API objects.
  * @param {object} score
  * @param {number} position
- * @returns {string}
+ * @returns {OtherBpEntry}
  */
-function formatOtherBpTooltip(score, position) {
-  const lines = [`Different score on this map is BP #${position}`];
-  const stats = [];
-  if (score?.accuracy != null) {
-    const acc = formatAccuracy(score.accuracy, ACCURACY_FORMAT.scoreboard);
-    if (acc) stats.push(acc);
-  }
-  if (score?.rank != null) {
-    stats.push(scoreGrade(score));
-  }
-  if (Array.isArray(score?.mods)) {
-    const modText = sortModsForDisplay(score.mods)
-      .map((m) => {
-        const ac = modAcronym(m);
-        if (!ac) return "";
-        const rate = modRateLabel(m, RATE_DISPLAY.scoreboard);
-        return rate ? `${ac}(${rate})` : ac;
-      })
-      .filter(Boolean)
-      .join("");
-    stats.push(modText ? `+${modText}` : "NM");
-  }
+function buildOtherBpEntry(score, position) {
   const pp = score?.pp != null ? Number(score.pp) : NaN;
-  if (Number.isFinite(pp)) stats.push(`${pp.toFixed(2)}pp`);
   const combo = score?.max_combo != null ? Number(score.max_combo) : NaN;
-  if (Number.isFinite(combo) && combo > 0) stats.push(formatCombo(combo));
-  if (stats.length) lines.push(stats.join(" · "));
-
-  const extra = [];
   const total = Number(score?.total_score ?? score?.score);
-  if (Number.isFinite(total) && total > 0) {
-    extra.push(`Score: ${total.toLocaleString("en-US")}`);
-  }
   const dateRaw = String(score?.ended_at || score?.created_at || "");
-  if (/^\d{4}-\d{2}-\d{2}/.test(dateRaw)) extra.push(dateRaw.slice(0, 10));
-  if (extra.length) lines.push(extra.join(" · "));
+  const mods = Array.isArray(score?.mods)
+    ? sortModsForDisplay(score.mods)
+        .map((m) => {
+          const acronym = modAcronym(m);
+          if (!acronym) return null;
+          return { acronym, rate: modRateLabel(m, RATE_DISPLAY.scoreboard) };
+        })
+        .filter(Boolean)
+    : [];
+  const stats =
+    score?.statistics && typeof score.statistics === "object"
+      ? statsCells(score, { classes: "scoreboard", legacyOsuGreat: "300" }).map(
+          ({ value, className }) => ({ value, className }),
+        )
+      : [];
+  return {
+    position,
+    scoreId: score?.id != null ? String(score.id) : null,
+    grade: score?.rank != null ? scoreGrade(score, { sanitize: true }) : "",
+    pp: Number.isFinite(pp) ? pp : null,
+    accuracy:
+      score?.accuracy != null
+        ? formatAccuracy(score.accuracy, ACCURACY_FORMAT.scoreboard)
+        : "",
+    combo: Number.isFinite(combo) && combo > 0 ? formatCombo(combo) : "",
+    mods,
+    stats,
+    totalScore:
+      Number.isFinite(total) && total > 0 ? total.toLocaleString("en-US") : "",
+    date: /^\d{4}-\d{2}-\d{2}/.test(dateRaw) ? dateRaw.slice(0, 10) : "",
+  };
+}
 
-  return lines.join("\n");
+function clearPopoverHideTimer() {
+  if (_bpPopoverHideTimer) window.clearTimeout(_bpPopoverHideTimer);
+  _bpPopoverHideTimer = 0;
+}
+
+function hideBpPopover() {
+  clearPopoverHideTimer();
+  _bpPopoverAnchor = null;
+  if (_bpPopover) {
+    _bpPopover.classList.remove(POPOVER_VISIBLE_CLASS);
+    _bpPopover.setAttribute("aria-hidden", "true");
+  }
+}
+
+function positionBpPopover(popover, anchor) {
+  const r = anchor.getBoundingClientRect();
+  const margin = 8;
+  popover.style.left = "0px";
+  popover.style.top = "0px";
+  const pw = popover.offsetWidth;
+  const ph = popover.offsetHeight;
+  let left = r.right + margin;
+  if (left + pw > window.innerWidth - margin) {
+    left = Math.max(margin, r.left - pw - margin);
+  }
+  let top = r.top + r.height / 2 - ph / 2;
+  top = Math.min(Math.max(margin, top), window.innerHeight - ph - margin);
+  popover.style.left = `${left}px`;
+  popover.style.top = `${top}px`;
+}
+
+/** @returns {HTMLElement} */
+function ensureBpPopover() {
+  if (!_bpPopover || !_bpPopover.isConnected) {
+    _bpPopover = el("div", {
+      class: POPOVER_CLASS,
+      role: "tooltip",
+      "aria-hidden": "true",
+    });
+    document.body.appendChild(_bpPopover);
+  }
+  return _bpPopover;
+}
+
+/**
+ * @param {HTMLElement} badge
+ * @param {OtherBpEntry} data
+ */
+function showBpPopover(badge, data) {
+  clearPopoverHideTimer();
+  const popover = ensureBpPopover();
+  popover.textContent = "";
+
+  const head = el(
+    "div",
+    { class: `${POPOVER_CLASS}__head` },
+    el("span", { class: `${POPOVER_CLASS}__label` }, `BP #${data.position}`),
+    el("span", { class: `${POPOVER_CLASS}__sub` }, "Other score on this map"),
+  );
+  if (data.scoreId) {
+    head.appendChild(
+      el(
+        "a",
+        {
+          class: `${POPOVER_CLASS}__link`,
+          href: `https://osu.ppy.sh/scores/${data.scoreId}`,
+          target: "_blank",
+          rel: "noopener noreferrer",
+        },
+        "View ↗",
+      ),
+    );
+  }
+  popover.appendChild(head);
+
+  const main = el("div", { class: `${POPOVER_CLASS}__main` });
+  if (data.grade) {
+    main.appendChild(
+      el("span", { class: `${POPOVER_CLASS}__grade` }, data.grade),
+    );
+  }
+  if (data.pp != null) {
+    main.appendChild(
+      el("span", { class: `${POPOVER_CLASS}__pp` }, `${data.pp.toFixed(2)}pp`),
+    );
+  }
+  if (data.accuracy) main.appendChild(el("span", {}, data.accuracy));
+  if (data.combo) main.appendChild(el("span", {}, data.combo));
+  const modsWrap = el("span", { class: `${POPOVER_CLASS}__mods` });
+  if (data.mods.length) {
+    for (const m of data.mods) {
+      modsWrap.appendChild(
+        el(
+          "span",
+          { class: `${POPOVER_CLASS}__mod` },
+          m.rate ? `${m.acronym} ${m.rate}` : m.acronym,
+        ),
+      );
+    }
+  } else {
+    modsWrap.appendChild(el("span", { class: `${POPOVER_CLASS}__mod` }, "NM"));
+  }
+  main.appendChild(modsWrap);
+  popover.appendChild(main);
+
+  const meta = el("div", { class: `${POPOVER_CLASS}__meta` });
+  if (data.stats.length) {
+    const statsWrap = el("span", { class: `${POPOVER_CLASS}__stats` });
+    for (const s of data.stats) {
+      statsWrap.appendChild(
+        el("span", { class: s.className }, String(s.value)),
+      );
+    }
+    meta.appendChild(statsWrap);
+  }
+  const footParts = [data.totalScore, data.date].filter(Boolean);
+  if (footParts.length) {
+    meta.appendChild(
+      el("span", { class: `${POPOVER_CLASS}__foot` }, footParts.join(" · ")),
+    );
+  }
+  if (meta.childNodes.length) popover.appendChild(meta);
+
+  _bpPopoverAnchor = badge;
+  popover.classList.add(POPOVER_VISIBLE_CLASS);
+  popover.setAttribute("aria-hidden", "false");
+  positionBpPopover(popover, badge);
+}
+
+function scheduleHideBpPopover() {
+  clearPopoverHideTimer();
+  _bpPopoverHideTimer = window.setTimeout(hideBpPopover, POPOVER_HIDE_DELAY_MS);
+}
+
+function onBpPointerOver(e) {
+  const target = e.target instanceof Element ? e.target : null;
+  if (!target) return;
+  if (_bpPopover && _bpPopover.contains(target)) {
+    clearPopoverHideTimer();
+    return;
+  }
+  const badge = target.closest(
+    `.${SCOREBOARD_BEST_POSITION_BADGE_CLASS}--other`,
+  );
+  if (!(badge instanceof HTMLElement)) return;
+  const data = _badgeOtherBpData.get(badge);
+  if (data) showBpPopover(badge, data);
+}
+
+function onBpPointerOut(e) {
+  const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+  if (
+    related &&
+    ((_bpPopover && _bpPopover.contains(related)) ||
+      (_bpPopoverAnchor && _bpPopoverAnchor.contains(related)))
+  ) {
+    return;
+  }
+  if (_bpPopoverAnchor) scheduleHideBpPopover();
+}
+
+function bindBpPopoverEvents() {
+  if (_bpPopoverEventsBound) return;
+  _bpPopoverEventsBound = true;
+  document.addEventListener("mouseover", onBpPointerOver);
+  document.addEventListener("mouseout", onBpPointerOut);
+}
+
+function unbindBpPopoverEvents() {
+  if (!_bpPopoverEventsBound) return;
+  _bpPopoverEventsBound = false;
+  document.removeEventListener("mouseover", onBpPointerOver);
+  document.removeEventListener("mouseout", onBpPointerOut);
 }
 
 /**
  * @param {BestPositionCacheEntry} entry
  * @param {string} scoreId
  * @param {string|null} beatmapId
- * @returns {{ status: "loaded"|"other"|"miss", position?: number, title?: string }}
+ * @returns {{ status: "loaded"|"other"|"miss", position?: number, other?: OtherBpEntry }}
  */
 function resolveCachedScoreState(entry, scoreId, beatmapId) {
   const exact = entry.positions?.get(scoreId);
@@ -201,7 +398,7 @@ function resolveCachedScoreState(entry, scoreId, beatmapId) {
       return {
         status: "other",
         position: other.position,
-        title: other.tooltip,
+        other,
       };
     }
   }
@@ -214,7 +411,7 @@ function resolveCachedScoreState(entry, scoreId, beatmapId) {
  * @param {string} scoreId
  * @param {"pending"|"loaded"|"other"|"miss"|"cooldown"|"error"} status
  * @param {number|null} [position]  1-based BP rank for "loaded" / "other"
- * @param {string} [titleOverride]  tooltip override (used for "other")
+ * @param {OtherBpEntry|null} [other]  alternate BP score card data for "other"
  */
 function applyRowState(
   row,
@@ -222,7 +419,7 @@ function applyRowState(
   scoreId,
   status,
   position = null,
-  titleOverride = "",
+  other = null,
 ) {
   if (row.getAttribute(ROW_STATUS_ATTR) !== status) {
     row.setAttribute(ROW_STATUS_ATTR, status);
@@ -235,19 +432,29 @@ function applyRowState(
       : status === "other"
         ? `BP ≠#${position}`
         : meta.text;
-  const title = titleOverride || meta.title;
   let badge = bestPositionBadgeOf(userLink);
   if (!(badge instanceof HTMLElement)) {
-    badge = el("span", {
-      class: meta.className,
-      title,
-    });
+    badge = el("span", { class: meta.className });
     const anchor = rankBadgeOf(userLink) || userLink;
     anchor.insertAdjacentElement("afterend", badge);
+  } else if (badge.className !== meta.className) {
+    badge.className = meta.className;
+  }
+  if (status === "other" && other) {
+    // Use the styled hover popover instead of a native browser title tooltip.
+    badge.removeAttribute("title");
+    badge.setAttribute(
+      "aria-label",
+      `Different score on this map is BP #${position}`,
+    );
+    _badgeOtherBpData.set(badge, other);
+    bindBpPopoverEvents();
   } else {
-    if (badge.className !== meta.className) badge.className = meta.className;
-    if (badge.getAttribute("title") !== title) {
-      badge.setAttribute("title", title);
+    badge.removeAttribute("aria-label");
+    _badgeOtherBpData.delete(badge);
+    if (_bpPopoverAnchor === badge) hideBpPopover();
+    if (badge.getAttribute("title") !== meta.title) {
+      badge.setAttribute("title", meta.title);
     }
   }
   badge.setAttribute(BADGE_SCORE_ATTR, scoreId);
@@ -402,7 +609,7 @@ function notifyWaiters(key, entry) {
       scoreId,
       resolved.status,
       resolved.position ?? null,
-      resolved.title || "",
+      resolved.other ?? null,
     );
   }
 }
@@ -435,7 +642,7 @@ function requestBestPosition(row) {
         scoreId,
         resolved.status,
         resolved.position ?? null,
-        resolved.title || "",
+        resolved.other ?? null,
       );
     } else {
       applyRowState(row, userLink, scoreId, "error");
@@ -504,10 +711,7 @@ function requestBestPosition(row) {
         }
         const bmId = score?.beatmap?.id ?? score?.beatmap_id;
         if (bmId != null && !byBeatmap.has(String(bmId))) {
-          byBeatmap.set(String(bmId), {
-            position,
-            tooltip: formatOtherBpTooltip(score, position),
-          });
+          byBeatmap.set(String(bmId), buildOtherBpEntry(score, position));
         }
       });
       /** @type {BestPositionCacheEntry} */
@@ -619,7 +823,7 @@ export function syncBeatmapScoreboardBestPositions(scoreboardRoot) {
           scoreId,
           resolved.status,
           resolved.position ?? null,
-          resolved.title || "",
+          resolved.other ?? null,
         );
       } else {
         applyRowState(row, userLink, scoreId, "error");
@@ -661,6 +865,10 @@ export function disposeScoreboardBestPositions() {
   window.clearTimeout(_bestPositionRetryTimer);
   _bestPositionRetryTimer = 0;
   _bestPositionRetryQueue.clear();
+  hideBpPopover();
+  unbindBpPopoverEvents();
+  _bpPopover?.remove();
+  _bpPopover = null;
   _bestPositionAbort?.abort();
   _bestPositionAbort = null;
   _bestPositionWaiters.clear();
