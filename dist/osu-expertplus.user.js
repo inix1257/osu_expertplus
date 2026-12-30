@@ -16455,6 +16455,8 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
   }
   /* Best performance position badge (e.g. BP #12) next to the username / global rank. */
   .oep-scoreboard-best-position {
+    position: relative;
+    z-index: 2;
     display: inline-flex;
     align-items: baseline;
     margin-left: 0.35em;
