@@ -16457,6 +16457,7 @@ window.dispatchEvent(new Event(${JSON.stringify(READY_EVENT)}));
   .oep-scoreboard-best-position {
     position: relative;
     z-index: 2;
+    pointer-events: auto;
     display: inline-flex;
     align-items: baseline;
     margin-left: 0.35em;
