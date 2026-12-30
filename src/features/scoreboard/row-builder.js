@@ -736,7 +736,8 @@ export function findScoreboardTemplateRow(tbody) {
 /**
  * A copy of `templateRow` without anything Expert+ added to it: every
  * `data-oep-*` attribute (row and cells, e.g. the pp original text), our
- * global rank badge, the hidden style, and osu-web's per-user row modifiers.
+ * global rank and BP position badges, the hidden style, and osu-web's per-user
+ * row modifiers.
  * @param {HTMLTableRowElement} templateRow
  * @returns {HTMLTableRowElement}
  */
@@ -747,7 +748,11 @@ export function cloneTemplateRow(templateRow) {
       if (name.startsWith("data-oep-")) node.removeAttribute(name);
     }
   }
-  row.querySelectorAll(".oep-scoreboard-rank-badge").forEach((n) => n.remove());
+  row
+    .querySelectorAll(
+      ".oep-scoreboard-rank-badge, .oep-scoreboard-best-position",
+    )
+    .forEach((n) => n.remove());
   row.style.display = "";
   row.classList.remove(
     "beatmap-scoreboard-table__body-row--friend",

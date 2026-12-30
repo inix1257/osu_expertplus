@@ -123,6 +123,191 @@ export const SCOREBOARD_CSS = `
     background: hsla(0, 0%, 100%, 0.08);
     vertical-align: middle;
   }
+  /* Best performance position badge (e.g. BP #12) next to the username / global rank. */
+  .oep-scoreboard-best-position {
+    position: relative;
+    z-index: 2;
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: baseline;
+    margin-left: 0.35em;
+    font-size: 0.75em;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+  .oep-scoreboard-best-position--other {
+    color: #c4b5fd;
+    opacity: 0.85;
+  }
+  .oep-scoreboard-best-position--miss {
+    opacity: 0.45;
+  }
+  .oep-scoreboard-best-position--pending {
+    opacity: 0.55;
+    animation: oep-bp-pulse 1.2s ease-in-out infinite;
+  }
+  .oep-scoreboard-best-position--cooldown {
+    color: hsl(40 85% 68%);
+    opacity: 0.8;
+  }
+  .oep-scoreboard-best-position--error {
+    color: #e05c5c;
+    opacity: 0.85;
+  }
+  @keyframes oep-bp-pulse {
+    0%,
+    100% {
+      opacity: 0.35;
+    }
+    50% {
+      opacity: 0.75;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .oep-scoreboard-best-position--pending {
+      animation: none;
+    }
+  }
+  /* Compact hover card for overwritten BP scores (matches fav-popover styling). */
+  .oep-scoreboard-best-position--other {
+    cursor: pointer;
+  }
+  .oep-bp-popover {
+    position: fixed;
+    z-index: 20050;
+    box-sizing: border-box;
+    width: min(92vw, 17.5rem);
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: hsl(var(--hsl-b2, 333 18% 12%) / 0.88);
+    border: 1px solid hsl(var(--hsl-b4, 333 18% 22%) / 0.65);
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: hsl(var(--hsl-l1, 0 0% 92%));
+    font-size: 11px;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity 0.11s ease,
+      visibility 0.11s ease;
+  }
+  .oep-bp-popover.oep-bp-popover--visible {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .oep-bp-popover__head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .oep-bp-popover__label {
+    font-weight: 700;
+    font-size: 10px;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: #c4b5fd;
+  }
+  .oep-bp-popover__sub {
+    color: hsl(var(--hsl-l2, 0 0% 72%));
+    font-size: 10px;
+    margin-right: auto;
+  }
+  .oep-bp-popover__link {
+    color: hsl(var(--hsl-c1, 333 100% 75%));
+    font-size: 10px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .oep-bp-popover__link:hover {
+    text-decoration: underline;
+  }
+  .oep-bp-popover__main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+  .oep-bp-popover__grade {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.9em;
+    padding: 0.05em 0.35em;
+    border-radius: 4px;
+    font-weight: 800;
+    font-size: 11px;
+    background: hsla(0, 0%, 100%, 0.1);
+    color: hsl(var(--hsl-l1, 0 0% 95%));
+  }
+  .oep-bp-popover__pp {
+    font-weight: 700;
+    font-size: 12px;
+    color: #c4b5fd;
+  }
+  .oep-bp-popover__mods {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: auto;
+  }
+  .oep-bp-popover__mod {
+    padding: 0.05em 0.35em;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    background: hsla(0, 0%, 100%, 0.09);
+    color: hsl(var(--hsl-l1, 0 0% 90%));
+  }
+  .oep-bp-popover__meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: hsl(var(--hsl-l2, 0 0% 72%));
+    font-size: 10px;
+  }
+  .oep-bp-popover__stats {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--300 {
+    color: #78dcff;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--100 {
+    color: #84e03a;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--50 {
+    color: #e0b03a;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--miss {
+    color: #e05c5c;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--ctb-l {
+    color: #5eead4;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--ctb-drp {
+    color: #93c5fd;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--mania-perfect {
+    color: #ffd966;
+  }
+  .oep-bp-popover__stats .oep-score-stats__val--mania-good {
+    color: #7dd87a;
+  }
+  .oep-bp-popover__foot {
+    white-space: nowrap;
+  }
   /* Prevent overflow when the mod extender tab sits next to the icon. */
   .beatmapset-scoreboard .beatmap-scoreboard-table__mods .beatmap-scoreboard-mod {
     overflow: visible;

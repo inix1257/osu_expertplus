@@ -4,6 +4,7 @@
 
 import { mountSettingFeature, safeStart } from "../../core/lifecycle.js";
 import { settingIds, settings } from "../legacy.js";
+import { disposeScoreboardBestPositions } from "./best-position.js";
 import { disposeScoreboardGlobalRanks } from "./global-rank.js";
 import { mountScoreboardModGrid } from "./mod-filter/grid.js";
 import { startBeatmapScoreUserSearchManager } from "./player-lookup.js";
@@ -55,6 +56,7 @@ export function startScoreboard(bag, pathRe) {
     "scoreboard table",
   );
   bag.add(disposeScoreboardGlobalRanks);
+  bag.add(disposeScoreboardBestPositions);
   mountSettingFeature(bag, settings(), settingIds().SCOREBOARD_MOD_GRID, () =>
     mountScoreboardModGrid(pathRe),
   );

@@ -320,7 +320,7 @@ OsuExpertPlus.api = (() => {
    * @param {string|number} userId
    * @param {string} type
    * @param {{ mode: string, limit: number, offset: number }} query
-   * @param {{ priority?: "high"|"low" }} [options]
+   * @param {{ priority?: "high"|"low", signal?: AbortSignal }} [options]
    * @returns {Promise<Response>}
    */
   function fetchUserScoresPage(userId, type, query, options = {}) {
@@ -330,7 +330,9 @@ OsuExpertPlus.api = (() => {
       offset: query.offset,
       include: "beatmap",
     });
-    return siteFetch(url, SITE_JSON, options);
+    const { signal, ...queueOptions } = options;
+    const init = signal ? { ...SITE_JSON, signal } : SITE_JSON;
+    return siteFetch(url, init, queueOptions);
   }
 
   /**

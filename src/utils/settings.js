@@ -276,6 +276,14 @@ OsuExpertPlus.settings = (() => {
       group: "Leaderboard",
       default: true,
     },
+    {
+      id: "beatmapDetail.scoreboardBestPosition",
+      label: "Best performance position",
+      description:
+        "On beatmap leaderboards, shows each score’s position in the player’s top 100 best plays (e.g. BP #12). Fetches players near the viewport in the background via the shared rate limiter.",
+      group: "Leaderboard",
+      default: false,
+    },
   ];
 
   /** GM keys used by UI elsewhere (not listed in the options panel). */
@@ -432,6 +440,7 @@ OsuExpertPlus.settings = (() => {
     TAG_COLLAPSE_BUTTONS: "beatmapDetail.tagCollapseButtons",
     MAPPER_TAG_HIGHLIGHT: "beatmapDetail.mapperTagHighlight",
     SCOREBOARD_GLOBAL_RANK: "beatmapDetail.scoreboardGlobalRank",
+    SCOREBOARD_BEST_POSITION: "beatmapDetail.scoreboardBestPosition",
     NAV_RECENT_NOTIFICATION: "header.navRecentNotification",
   });
 

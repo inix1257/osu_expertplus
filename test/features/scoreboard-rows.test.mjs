@@ -40,7 +40,7 @@ test("template row: the first native row, cloned without our markers (B13)", () 
       </tr>
       <tr class="beatmap-scoreboard-table__body-row beatmap-scoreboard-table__body-row--first beatmap-scoreboard-table__body-row--self"
           style="display: none" data-oep-rate-edit="1">
-        <td><a class="js-usercard">u</a><span class="oep-scoreboard-rank-badge">#5</span></td>
+        <td><a class="js-usercard">u</a><span class="oep-scoreboard-rank-badge">#5</span><span class="oep-scoreboard-best-position" data-oep-bp-score="1">BP #3</span></td>
         <td><a><span title="902.982" data-oep-scoreboard-pp-original="903">902.98</span></a></td>
       </tr>
     </tbody></table>`);
@@ -60,6 +60,7 @@ test("template row: the first native row, cloned without our markers (B13)", () 
     false,
   );
   assert.equal(row.querySelector(".oep-scoreboard-rank-badge"), null);
+  assert.equal(row.querySelector(".oep-scoreboard-best-position"), null);
   assert.equal(
     row.querySelector("[data-oep-scoreboard-pp-original]"),
     null,

@@ -274,6 +274,7 @@ export function startBeatmapScoreboardTableEnhancementsLive(pathRe) {
   const unsubSettings = [
     settingIds().SCORE_PP_DECIMALS,
     settingIds().SCOREBOARD_GLOBAL_RANK,
+    settingIds().SCOREBOARD_BEST_POSITION,
   ].map((id) => settings().onChange(id, run));
   return () => {
     window.clearTimeout(first);

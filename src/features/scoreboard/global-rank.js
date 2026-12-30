@@ -54,7 +54,7 @@ function scoreboardGlobalRankCacheKey(mode, userId) {
  * @param {HTMLElement} row
  * @returns {number|null}
  */
-function scoreboardRowUserId(row) {
+export function scoreboardRowUserId(row) {
   const card = row.querySelector("a.js-usercard[data-user-id]");
   if (card instanceof HTMLElement) {
     const id = Number(card.getAttribute("data-user-id"));
